@@ -46,7 +46,7 @@
 #   the bottom of the photo reads "use File > Back Up Library now and then." with no box.
 # If upstream changes: delete this rule once the notice no longer has the ▸, or its font draws it.
 - file: apps/*-web/src/web.rs
-  find: 'File ▸ Back Up Library… now and then'
+  find: 'File [▸→] Back Up Library… now and then'
   replace: 'File > Back Up Library now and then'
 
 # Live editing in Playground sessions (patches/lightroom/live.diff + the playground-live crate, tools.yaml `live_kit`)

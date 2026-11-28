@@ -92,7 +92,7 @@ index 00000000..4bb03d25
 +        let p = app.session.catalog.photo(photo)?;
 +        // the crop tool shows the whole photo
 +        let crop_tool = !app.ui.fullscreen && app.ui.right == RightPanel::Crop;
-+        let frame = Frame::with_lens(p.width.max(1) as usize, p.height.max(1) as usize, &p.develop, !crop_tool, p.embedded_lens.as_ref());
++        let frame = Frame::with_lens(p.width.max(1) as usize, p.height.max(1) as usize, &p.develop, !crop_tool, p.embedded_lens.as_deref());
 +        let px = |v: f32| (v * 8.0).round().max(1.0) as usize;
 +        let to_norm = frame.out_to_norm(px(r.width()), px(r.height()));
 +        Some(Loupe { photo, origin: [r.min.x.into(), r.min.y.into()], to_norm: to_norm.0, from_norm: to_norm.inverse()?.0 })
