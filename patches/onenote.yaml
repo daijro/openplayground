@@ -212,7 +212,7 @@
 # Each tree row as drawn (the others' dots go on it).
 - live: true
   file: crates/ui-egui/src/app.rs
-  find: 'let\s*\(\s*rect\s*,\s*resp\s*\)\s*=\s*ui\.allocate_exact_size\(\s*vec2\(\s*width\s*,\s*ROW_HEIGHT\s*\)[^;]*;'
+  find: 'let\s*\(\s*(?:_|rect)\s*,\s*(?:resp|rect)\s*\)\s*=\s*ui\.allocate_(?:exact_size|space)\(\s*vec2\(\s*width\s*,\s*ROW_HEIGHT\s*\)[^;]*;'
   after: "\n        #[cfg(target_arch = \"wasm32\")] live::row(&node.path, rect, ui.clip_rect());"
 # The Draw tab's Undo stroke: in a session it goes to the session too (it would take back whoever drew last).
 - live: true
