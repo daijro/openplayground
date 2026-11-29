@@ -1026,6 +1026,8 @@ index 0000000..052f81d
 +                Control::Volume => "volume",
 +                Control::Pan => "pan",
 +                Control::Send(_) => "send",
++                #[allow(unreachable_patterns)]
++                _ => "crossfader",
 +            };
 +            out.insert("fader".into(), json!({ "track": track.0, "control": control, "value": value }));
 +        }
