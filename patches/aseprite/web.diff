@@ -37,51 +37,11 @@ index 0000000..1daf830
 +  <div id="pixelcraft_loading">Loading PixelCraft&hellip;</div>
 +</body>
 +</html>
-diff --git a/src/lua_web.rs b/src/lua_web.rs
-new file mode 100644
-index 0000000..17b6e03
---- /dev/null
-+++ b/src/lua_web.rs
-@@ -0,0 +1,34 @@
-+// SPDX-License-Identifier: MIT
-+//! Lua in the browser, for Playground (patches/aseprite.yaml in github.com/daijro/openplayground): there is none. The
-+//! desktop's lua.rs loads a Lua shared library, which a page can't, so every script says so.
-+use crate::model::Document;
-+
-+pub type HostCallback = Box<dyn FnMut(serde_json::Value) -> Result<serde_json::Value, String> + Send>;
-+
-+const OFF: &str = "Lua scripting is off in the browser build";
-+
-+pub fn execute(
-+    _doc: &Document,
-+    _source: &str,
-+    _frame: usize,
-+    _layer: usize,
-+    _command: Option<&str>,
-+    _discover: bool,
-+    _colors: Option<[[u8; 4]; 2]>,
-+) -> Result<String, String> {
-+    Err(OFF.into())
-+}
-+
-+pub fn execute_with_host(
-+    _doc: &Document,
-+    _source: &str,
-+    _frame: usize,
-+    _layer: usize,
-+    _command: Option<&str>,
-+    _discover: bool,
-+    _colors: Option<[[u8; 4]; 2]>,
-+    _options: serde_json::Value,
-+    _host: Option<HostCallback>,
-+) -> Result<String, String> {
-+    Err(OFF.into())
-+}
-diff --git a/src/playground.rs b/src/playground.rs
+diff --git a/crates/pixelcraft-core/src/playground.rs b/crates/pixelcraft-core/src/playground.rs
 new file mode 100644
 index 0000000..adac51e
 --- /dev/null
-+++ b/src/playground.rs
++++ b/crates/pixelcraft-core/src/playground.rs
 @@ -0,0 +1,307 @@
 +// SPDX-License-Identifier: MIT
 +//! PixelCraft in the browser, for Playground (patches/aseprite.yaml in github.com/daijro/openplayground).
@@ -262,16 +222,54 @@ index 0000000..adac51e
 +            let p = key(p.as_ref());
 +            with(|t| {
 +                for gone in t.below(&p) {
-+                    t.entries.remove(&gone);
-+                    t.changed.insert(gone);
++                    // Only a file is a change for Files; a folder isn't one.
++                    if let Some(Entry::File(_)) = t.entries.remove(&gone) {
++                        t.changed.insert(gone);
++                    }
 +                }
 +            });
 +            Ok(())
 +        }
 +
++        /// An empty folder.
++        pub fn remove_dir<P: AsRef<Path>>(p: P) -> io::Result<()> {
++            let p = key(p.as_ref());
++            with(|t| match t.entries.get(&p) {
++                Some(Entry::Dir) if t.below(&p).len() == 1 => {
++                    t.entries.remove(&p);
++                    Ok(())
++                }
++                Some(Entry::Dir) => Err(io::Error::new(io::ErrorKind::Other, "the folder is not empty")),
++                _ => Err(missing(&p)),
++            })
++        }
++
++        /// A second name for a file (a copy here): fails when the new name is taken, as a hard link does.
++        pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
++            if exists(to.as_ref()) {
++                return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} exists", to.as_ref().display())));
++            }
++            copy(from, to).map(|_| ())
++        }
++
++        pub fn metadata<P: AsRef<Path>>(p: P) -> io::Result<Metadata> {
++            TREE.with(|t| match t.borrow().entries.get(&key(p.as_ref())) {
++                Some(Entry::File(bytes)) => Ok(Metadata { len: bytes.len() as u64, dir: false }),
++                Some(Entry::Dir) => Ok(Metadata { len: 0, dir: true }),
++                None => Err(missing(p.as_ref())),
++            })
++        }
++
++        pub fn symlink_metadata<P: AsRef<Path>>(p: P) -> io::Result<Metadata> {
++            metadata(p)
++        }
++
 +        pub struct DirEntry(PathBuf);
 +        pub struct FileType(bool);
-+        pub struct Metadata(u64);
++        pub struct Metadata {
++            len: u64,
++            dir: bool,
++        }
 +
 +        impl DirEntry {
 +            pub fn path(&self) -> PathBuf {
@@ -284,7 +282,7 @@ index 0000000..adac51e
 +                Ok(FileType(is_file(&self.0)))
 +            }
 +            pub fn metadata(&self) -> io::Result<Metadata> {
-+                Ok(Metadata(read(&self.0).map_or(0, |b| b.len() as u64)))
++                metadata(&self.0)
 +            }
 +        }
 +
@@ -302,7 +300,19 @@ index 0000000..adac51e
 +
 +        impl Metadata {
 +            pub fn len(&self) -> u64 {
-+                self.0
++                self.len
++            }
++            pub fn is_dir(&self) -> bool {
++                self.dir
++            }
++            pub fn is_file(&self) -> bool {
++                !self.dir
++            }
++            pub fn is_symlink(&self) -> bool {
++                false
++            }
++            pub fn file_type(&self) -> FileType {
++                FileType(!self.dir)
 +            }
 +        }
 +
@@ -334,7 +344,17 @@ index 0000000..adac51e
 +                Ok(File { data: Cursor::new(Vec::new()), to: Some(key(p.as_ref())), dirty: false })
 +            }
 +            pub fn metadata(&self) -> io::Result<Metadata> {
-+                Ok(Metadata(self.data.get_ref().len() as u64))
++                Ok(Metadata { len: self.data.get_ref().len() as u64, dir: false })
++            }
++            /// Like `create`, but fails when the file exists.
++            pub fn create_new<P: AsRef<Path>>(p: P) -> io::Result<File> {
++                if exists(p.as_ref()) {
++                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} exists", p.as_ref().display())));
++                }
++                File::create(p)
++            }
++            pub fn sync_all(&self) -> io::Result<()> {
++                Ok(())
 +            }
 +            fn store(&mut self) {
 +                if let (true, Some(to)) = (self.dirty, &self.to) {
@@ -393,11 +413,11 @@ index 0000000..adac51e
 +    im.write_to(&mut png, ::image::ImageFormat::Png)?;
 +    Ok(std::fs::write(path, png.into_inner())?)
 +}
-diff --git a/src/web.rs b/src/web.rs
+diff --git a/crates/pixelcraft-desktop/src/web.rs b/crates/pixelcraft-desktop/src/web.rs
 new file mode 100644
 index 0000000..b047ca5
 --- /dev/null
-+++ b/src/web.rs
++++ b/crates/pixelcraft-desktop/src/web.rs
 @@ -0,0 +1,272 @@
 +// SPDX-License-Identifier: MIT
 +//! PixelCraft in the browser, for Playground (patches/aseprite.yaml in github.com/daijro/openplayground): the desktop
@@ -409,7 +429,7 @@ index 0000000..b047ca5
 +//! give nothing now; when the answer comes, the menu action that began it (studio_action's) runs again and the dialog
 +//! answers at once. "Open in PixelCraft" and a dropped file run Open the same way.
 +use super::*;
-+use pixelcraft::playground::std::{self, fs};
++use pixelcraft_core::playground::std::{self, fs};
 +use std::cell::{OnceCell, RefCell};
 +use std::path::Path;
 +use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
@@ -417,7 +437,9 @@ index 0000000..b047ca5
 +/// Memory only: files from the computer or a drop, and a save to download.
 +const TMP: &str = "/tmp";
 +const DOWNLOADS: &str = "/tmp/downloads";
-+const OFF: &str = "Could not use this file dialog: Lua scripts, extensions and tilesheet import are off in the browser build.";
++/// The replayed "action" that answers the path dialog's Browse button.
++const DIALOG: &str = "@dialog";
++const OFF: &str ="Could not use this file dialog: Lua scripts, extensions and tilesheet import are off in the browser build.";
 +
 +/// A dialog the app asked for this frame.
 +struct Ask {
@@ -582,9 +604,16 @@ index 0000000..b047ca5
 +    fn after(&mut self) {
 +        let action = ACTION.take();
 +        for (action, files) in REPLAY.take() {
-+            ANSWER.set(files);
-+            self.app.action(&action);
-+            ANSWER.take();
++            if action == DIALOG {
++                // The path dialog's Browse: the answer is the path it was typing.
++                if let (Some(dialog), Some(file)) = (self.app.file_path.as_mut(), files.first()) {
++                    dialog.input = file.display().to_string();
++                }
++            } else {
++                ANSWER.set(files);
++                self.app.action(&action);
++                ANSWER.take();
++            }
 +            // A file from the computer or a download has no place in Files: Save asks where.
 +            if self.app.path.as_deref().is_some_and(|p| p.starts_with(TMP)) {
 +                self.app.path = None;
@@ -593,6 +622,7 @@ index 0000000..b047ca5
 +        if let Some(ask) = ASKED.take() {
 +            // The welcome page's Open and the unsaved-changes Save run no menu action.
 +            let action = match (action.as_str(), ask.save, ask.types.iter().any(|t| t == "pixel")) {
++                _ if self.app.file_path.is_some() => DIALOG.into(),
 +                ("", true, _) => "save".into(),
 +                ("", false, true) => "open".into(),
 +                _ => action,

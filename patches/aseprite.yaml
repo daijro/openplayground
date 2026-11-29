@@ -1,138 +1,202 @@
 # PixelCraft in the browser. Upstream (github.com/asad-albadi/PixelCraft) has no browser build (no wasm32 code at all) and
-# no releases; these patches add the web build Playground serves, from its head commit.
+# no releases; these patches add the web build Playground serves, from its head commit. Upstream is a Cargo workspace: the
+# `pixelcraft` binary at its root only calls `pixelcraft_desktop::run()` (crates/pixelcraft-desktop, the editor), which sits on
+# pixelcraft-core (documents, codecs, files) and pixelcraft-automation.
 #
 # patches/aseprite/web.diff adds new files only:
 #   index.html, Trunk.toml     the web build at the repository's root (build.mjs builds there): trunk builds the `pixelcraft`
-#                              binary, the desktop's editor (src/main.rs), for the page's canvas.
-#   src/web.rs                 the page's side: `main` on wasm starts the editor on the canvas with eframe's WebRunner (its
-#                              glow renderer on WebGL2), and the rest of the desktop's code takes `rfd` from here. Open, Save,
-#                              Save As and the exports are Playground's dialogs (`playgroundFiles`): a desktop dialog can't
-#                              wait for an answer, so it asks the page and gives nothing, and when the answer comes the menu
-#                              action that began it runs again and the dialog answers at once. "Open in PixelCraft" and a
-#                              dropped file run Open the same way. What PixelCraft writes outside /tmp (a save, an export) goes
-#                              to Files after the frame, and a save to download is handed to the browser once written. The
-#                              unsaved state is reported with `setUnsaved`.
-#   src/playground.rs          what wasm32-unknown-unknown lacks: `std` with web-time's clock, an in-memory file system, a
+#                              binary for the page's canvas.
+#   crates/pixelcraft-desktop/src/web.rs
+#                              the page's side: `run` on wasm starts the editor on the canvas with eframe's WebRunner, and the
+#                              rest of the desktop's code takes `rfd` from here. Open, Save, Save As and the exports are
+#                              Playground's dialogs (`playgroundFiles`): a desktop dialog can't wait for an answer, so it asks
+#                              the page and gives nothing, and when the answer comes the menu action that began it runs again
+#                              and the dialog answers at once (the in-app path dialog's Browse button gets the path typed in
+#                              instead). "Open in PixelCraft" and a dropped file run Open the same way. What PixelCraft writes
+#                              outside /tmp (a save, an export) goes to Files after the frame, and a save to download is handed
+#                              to the browser once written. The unsaved state is reported with `setUnsaved`.
+#   crates/pixelcraft-core/src/playground.rs
+#                              what wasm32-unknown-unknown lacks: `std` with web-time's clock, an in-memory file system, a
 #                              `process::id` and a `temp_dir`, and an `image::open` and `RgbaImage::save` that use that file
 #                              system. The modules that use them take `std` (and `image`) from it on wasm through ONE `use` line
 #                              at their end (a local `std` shadows the standard library's name in that module, and in every
 #                              module below it that takes `use super::*`; everything else in it still comes from the real std).
-#   src/lua_web.rs             unused: upstream retired Lua scripting, so nothing declares this module any more.
 #
-# Off: Lua scripting (src/lua.rs loads a Lua shared library with `libloading`, which a page can't: every script, and so
-# installed extensions' commands, answers "Lua scripting is off in the browser build"), WebP import (src/interchange.rs loads
-# libwebpdemux the same way: "WebP import is off in the browser build"), the update check (it has no repository to ask
-# in this build anyway), installing extensions, running a Lua file and the tilesheet import (their file dialogs say so:
-# "Could not use this file dialog…"). Import PNG sequence takes the one file Playground's Open picks: a one-frame sprite. The recovery
-# backup is off (a page's files are its memory). Settings (theme, shortcuts) live for the page. The unsaved-changes question
-# is PixelCraft's own. Native builds see none of this: every rule adds wasm-only lines, and the native-only dependencies move to
-# a native-only table in Cargo.toml (the same crates, so the native build's dependency graph is unchanged).
+# Off: WebP import (core's interchange.rs loads libwebpdemux with libloading: "WebP import is off in the browser build"), the
+# update check (it has no repository to ask in this build anyway), the system clipboard (arboard) and the recovery backup (a
+# page's files are its memory). Settings (theme, shortcuts) live for the page. The unsaved-changes question is PixelCraft's own.
+# Native builds see none of this: every rule adds wasm-only lines, and the native-only dependencies move to a native-only table
+# in Cargo.toml (the same crates, so the native build's dependency graph is unchanged).
 
-# The dependencies: rfd, libloading and ureq (nothing of PixelCraft's use of them has a wasm32 version) move, as they are, to a
-# native-only table; the page's go in a wasm-only one.
-- file: Cargo.toml
-  find: '^(rfd = .*\n)([\s\S]*?)(libloading = .*\n)([\s\S]*?)(ureq = .*\n)([\s\S]*?)(?=^\[profile)'
-  replace: "$2$4$6\n# Playground's browser build (patches/aseprite.yaml): the dependencies that have no wasm32 version, native only; and std's clock,\n# the page's canvas and its dialogs, wasm only.\n[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\n$1$3$5\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nweb-time = \"1\"\nwasm-bindgen = \"0.2\"\nwasm-bindgen-futures = \"0.4\"\njs-sys = \"0.3\"\nweb-sys = { version = \"0.3\", features = [\"Window\", \"Document\", \"HtmlCanvasElement\"] }\n\n"
+# The dependencies: arboard, rfd, libloading and ureq (nothing of PixelCraft's use of them has a wasm32 version) move, as they
+# are, to a native-only table; the page's go in a wasm-only one. core's libloading (WebP import) moves too, and core gets web-time
+# for std's clock.
+- file: crates/pixelcraft-desktop/Cargo.toml
+  find: '^(arboard = .*\n)([\s\S]*?)(rfd = .*\n)([\s\S]*?)(libloading = .*\n)([\s\S]*?)(ureq = .*\n)'
+  replace: "$2$4$6"
+- file: crates/pixelcraft-desktop/Cargo.toml
+  find: '(?![\s\S])'
+  after: "\n# Playground's browser build (patches/aseprite.yaml): the dependencies that have no wasm32 version, native only; and the\n# page's canvas and its dialogs, wasm only.\n[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\narboard = \"3.6.1\"\nrfd = \"0.17.2\"\nlibloading = \"0.8.8\"\nureq = { version = \"3.4.2\", default-features = false, features = [\"rustls-no-provider\", \"_ring\", \"platform-verifier\"] }\n\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nwasm-bindgen = \"0.2\"\nwasm-bindgen-futures = \"0.4\"\njs-sys = \"0.3\"\nweb-sys = { version = \"0.3\", features = [\"Window\", \"Document\", \"HtmlCanvasElement\"] }\n"
+- file: crates/pixelcraft-core/Cargo.toml
+  find: '^libloading = .*\n'
+  replace: ""
+- file: crates/pixelcraft-core/Cargo.toml
+  find: '(?![\s\S])'
+  after: "\n# Playground's browser build (patches/aseprite.yaml): libloading (WebP import) native only; std's clock, wasm only.\n[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\nlibloading = \"0.8.8\"\n\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nweb-time = \"1\"\n"
 
-# arboard (the system clipboard) has no wasm32 backend either: it moves to the native-only table too, and src/system_clipboard.rs
-# gets a wasm-only stand-in module of the same name whose every call answers that the clipboard is off (copy and paste then
-# show that as a status; the page's own in-app clipboard is untouched).
+# The C interface (pixelcraft-ffi, a native library) has no place in the page: a plain `cargo check` skips it.
 - file: Cargo.toml
-  find: '^(arboard = .*\n)([\s\S]*?)(\[target\.''cfg\(not\(target_arch = "wasm32"\)\)''\.dependencies\]\n)'
-  replace: "$2$3$1"
-- file: src/system_clipboard.rs
+  find: '^(default-members = .*), "crates/pixelcraft-ffi"\]'
+  replace: "$1]"
+
+# arboard (the system clipboard) has no wasm32 backend either: system_clipboard.rs gets a wasm-only stand-in module of the same
+# name whose every call answers that the clipboard is off (copy and paste then show that as a status; the page's own in-app
+# clipboard is untouched).
+- file: crates/pixelcraft-desktop/src/system_clipboard.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: no system clipboard (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")]\nmod arboard {\n    const OFF: &str = \"The system clipboard is off in the browser build\";\n    pub struct Clipboard;\n    pub struct ImageData<'a> {\n        pub width: usize,\n        pub height: usize,\n        pub bytes: std::borrow::Cow<'a, [u8]>,\n    }\n    impl Clipboard {\n        pub fn new() -> Result<Self, String> {\n            Err(OFF.into())\n        }\n        pub fn set_image(&mut self, _image: ImageData) -> Result<(), String> {\n            Err(OFF.into())\n        }\n        pub fn get_image(&mut self) -> Result<ImageData<'static>, String> {\n            Err(OFF.into())\n        }\n    }\n}\n"
 
-# The library: the playground module is declared (upstream retired Lua, so there is no lua module to stub).
-- file: src/lib.rs
+# The core library: the playground module (std's clock and files) is declared.
+- file: crates/pixelcraft-core/src/lib.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: std's clock and files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")]\npub mod playground;\n"
 
 # The update check needs a network thread and TLS; on the page it has no repository to ask, so it only answers.
-- file: src/updates.rs
+- file: crates/pixelcraft-desktop/src/updates.rs
   find: '^pub fn check\('
   before: "#[cfg(not(target_arch = \"wasm32\"))]\n"
-- file: src/updates.rs
+- file: crates/pixelcraft-desktop/src/updates.rs
   find: '^pub fn download\('
   before: "#[cfg(not(target_arch = \"wasm32\"))]\n"
-- file: src/updates.rs
+- file: crates/pixelcraft-desktop/src/updates.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: the files, and no update check or download (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")]\npub fn check(_repository: &str, _ctx: eframe::egui::Context) -> mpsc::Receiver<Result<Release, String>> {\n    let (tx, rx) = mpsc::channel();\n    let _ = tx.send(Err(\"Update checks are off in the browser build.\".into()));\n    rx\n}\n#[cfg(target_arch = \"wasm32\")]\npub fn download(_release: Release, _repository: String, _directory: std::path::PathBuf, _ctx: eframe::egui::Context) -> mpsc::Receiver<Result<VerifiedDownload, String>> {\n    let (tx, rx) = mpsc::channel();\n    let _ = tx.send(Err(\"Updates are off in the browser build.\".into()));\n    rx\n}\n"
+  after: "\n// Playground's browser build: no update check or download (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")]\npub fn check(_repository: &str, _ctx: eframe::egui::Context) -> mpsc::Receiver<Result<Release, String>> {\n    let (tx, rx) = mpsc::channel();\n    let _ = tx.send(Err(\"Update checks are off in the browser build.\".into()));\n    rx\n}\n#[cfg(target_arch = \"wasm32\")]\npub fn download(_release: Release, _repository: String, _directory: std::path::PathBuf, _ctx: eframe::egui::Context) -> mpsc::Receiver<Result<VerifiedDownload, String>> {\n    let (tx, rx) = mpsc::channel();\n    let _ = tx.send(Err(\"Updates are off in the browser build.\".into()));\n    rx\n}\n"
+
+# WebP import loads libwebpdemux with libloading, which a page can't.
+- file: crates/pixelcraft-core/src/interchange.rs
+  find: '^pub fn load_webp\('
+  before: "#[cfg(not(target_arch = \"wasm32\"))]\n"
+- file: crates/pixelcraft-core/src/interchange.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: no WebP import: it loads libwebpdemux (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")]\npub fn load_webp(_path: &Path) -> Result<Document, String> {\n    Err(\"WebP import is off in the browser build\".into())\n}\n"
+
+# The editor: the desktop's `run` stays native-only and the page's (web.rs) starts the app on the canvas; the file dialogs are
+# web.rs's `rfd` (the `use` lines below bring it into the modules that name it); the recovery backup is off; and a menu action
+# tells the page which one is running (see web.rs).
+- file: crates/pixelcraft-desktop/src/lib.rs
+  find: '^pub mod updates;'
+  before: "#![cfg_attr(target_arch = \"wasm32\", allow(warnings))] // the desktop-only code is unused on the page (patches/aseprite.yaml)\n"
+- file: crates/pixelcraft-desktop/src/lib.rs
+  find: '^pub fn run\(\) -> eframe::Result \{'
+  before: "#[cfg(not(target_arch = \"wasm32\"))]\n"
+- file: crates/pixelcraft-desktop/src/lib.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the page (web.rs), whose `main` starts the app on the canvas, and the clock and files that\n// the modules taking `use super::*` share (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] mod web;\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n#[cfg(target_arch = \"wasm32\")] use web::rfd;\n#[cfg(target_arch = \"wasm32\")]\npub fn run() -> eframe::Result {\n    web::main();\n    Ok(())\n}\n"
+- file: crates/pixelcraft-desktop/src/lib.rs
+  find: '(app\.studio\.recovery_enabled = )true;'
+  replace: "$1cfg!(not(target_arch = \"wasm32\"));"
+- file: crates/pixelcraft-desktop/src/lib.rs
+  find: '^    fn action\(&mut self, s: &str\) \{'
+  after: "\n        // Playground's browser build: the page asks its dialogs after the frame (patches/aseprite.yaml).\n        #[cfg(target_arch = \"wasm32\")]\n        crate::web::action(s);"
 
 # The modules that use the clock or the files take `std` (and `image`, which reads files) from the playground module on wasm.
 # Found with: every non-test module that names fs::, Instant, SystemTime, env:: or process:: and runs on the page, and every
 # `image::open`. If upstream starts using these in another module, give it the same line; a missing one panics at the first
 # clock or temp_dir call (the page then stops) or fails the file call (a status line says so).
-- file: src/extensions.rs
+- file: crates/pixelcraft-core/src/extensions.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: the clock and files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
-- file: src/automation.rs
+- file: crates/pixelcraft-core/src/contributions.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: the clock (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
-- file: src/fluent.rs
+  after: "\n// Playground's browser build: the files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::image;\n"
+# The automation and MCP crates share their deadlines (`Instant`) with the editor, so they take the same clock.
+- file: crates/pixelcraft-automation/src/lib.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: this module takes `use super::*`, so it names the shared `std` itself (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
-- file: src/formats.rs
+  after: "\n// Playground's browser build: the clock and files, shared with the editor (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-mcp/src/lib.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: the files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::{image, std};\n"
-- file: src/interchange.rs
-  find: '^pub fn load_webp\('
-  before: "#[cfg(not(target_arch = \"wasm32\"))]\n"
-- file: src/interchange.rs
+  after: "\n// Playground's browser build: the clock and files, shared with the editor (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-core/src/formats/psd.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: the clock and files, and no WebP import: it loads libwebpdemux (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::{image, std};\n#[cfg(target_arch = \"wasm32\")]\npub fn load_webp(_path: &Path) -> Result<Document, String> {\n    Err(\"WebP import is off in the browser build\".into())\n}\n"
-- file: src/main.rs
+  after: "\n// Playground's browser build: the files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
+# The PSB/GIF/MP4 export pipes ffmpeg's output into a file; a page has no ffmpeg (no process), so the pipe is nowhere.
+- file: crates/pixelcraft-core/src/formats.rs
+  find: 'Stdio::from\(output\)'
+  replace: "playground_stdio(output)"
+- file: crates/pixelcraft-core/src/formats.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: the page (web.rs), whose `main` starts the app on the canvas, and the clock and files that\n// studio.rs, which takes `use super::*`, shares (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] mod web;\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n#[cfg(target_arch = \"wasm32\")] use web::rfd;\n#[cfg(target_arch = \"wasm32\")]\nfn main() {\n    web::main();\n}\n"
-- file: src/studio.rs
+  after: "\n// Playground's browser build: the in-memory file is no process pipe (patches/aseprite.yaml).\n#[cfg(not(target_arch = \"wasm32\"))]\nfn playground_stdio(file: std::fs::File) -> std::process::Stdio {\n    file.into()\n}\n#[cfg(target_arch = \"wasm32\")]\nfn playground_stdio<T>(_file: T) -> std::process::Stdio {\n    std::process::Stdio::null()\n}\n"
+- file: crates/pixelcraft-core/src/storage/mcp_io.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: the clock and files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
-# Modules that take `use super::*` from main.rs and name `std` themselves: the shadowing `std` above makes that name ambiguous
+  after: "\n// Playground's browser build: the files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
+- file: crates/pixelcraft-core/src/storage/mcp_files.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
+- file: crates/pixelcraft-core/src/storage/editor_output.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
+- file: crates/pixelcraft-desktop/src/studio.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock, files and dialogs (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::{image, std};\n#[cfg(target_arch = \"wasm32\")] use crate::web::rfd;\n"
+- file: crates/pixelcraft-desktop/src/export_actions.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock and files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::{image, std};\n"
+- file: crates/pixelcraft-desktop/src/recent_files.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock and files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-desktop/src/system_clipboard.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-desktop/src/tilemap_clipboard.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock and files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+# Modules that take `use super::*` from lib.rs and name `std` themselves: the shadowing `std` above makes that name ambiguous
 # for them, so each names the shared one explicitly. (The compiler lists them: "`std` is ambiguous".)
-- file: src/canvas_transform.rs
+- file: crates/pixelcraft-desktop/src/fluent.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
-- file: src/color_profiles.rs
+  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-desktop/src/canvas_transform.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
-- file: src/display_profiles.rs
+  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-desktop/src/color_profiles.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
-- file: src/editor_filters.rs
+  after: "\n// Playground's browser build: names the shared `std` and the dialogs (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n#[cfg(target_arch = \"wasm32\")] use crate::web::rfd;\n"
+- file: crates/pixelcraft-desktop/src/display_profiles.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
-- file: src/export_actions.rs
+  after: "\n// Playground's browser build: names the shared `std` and the dialogs (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n#[cfg(target_arch = \"wasm32\")] use crate::web::rfd;\n"
+- file: crates/pixelcraft-desktop/src/editor_filters.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
-- file: src/palette_conversion.rs
+  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-desktop/src/palette_conversion.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
-- file: src/productivity_ui/brush_library.rs
+  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-desktop/src/productivity_ui.rs
   find: '(?![\s\S])'
-  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft::playground::std;\n"
+  after: "\n// Playground's browser build: names the shared `std` and the dialogs (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::{image, std};\n#[cfg(target_arch = \"wasm32\")] use crate::web::rfd;\n"
+- file: crates/pixelcraft-desktop/src/productivity_ui/brush_library.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+- file: crates/pixelcraft-desktop/src/productivity_ui/workflow.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the dialogs (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::web::rfd;\n"
+- file: crates/pixelcraft-desktop/src/selection_tools.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the dialogs (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::web::rfd;\n"
 
 # The recovery backup reader takes any reader, not a `std::fs::File`: on the page the file is the in-memory one.
-- file: src/studio/recovery_images.rs
+- file: crates/pixelcraft-desktop/src/studio/recovery_images.rs
   find: 'read_partial_workspace\(file: std::fs::File\)'
   replace: "read_partial_workspace(file: impl std::io::Read)"
 
 # eframe's Frame has no native window handle on the page: the display profile has no surface to probe there.
-- file: src/display_profiles.rs
-  find: 'match frame\.window_handle\(\)'
-  replace: "#[cfg(target_arch = \"wasm32\")]\n        let handle: Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> = Err(raw_window_handle::HandleError::Unavailable);\n        #[cfg(not(target_arch = \"wasm32\"))]\n        let handle = frame.window_handle();\n        match handle"
+- file: crates/pixelcraft-desktop/src/display_profiles.rs
+  find: 'match frame\.window_handle\(\)\.map\(\|handle\| handle\.as_raw\(\)\) \{'
+  replace: "#[cfg(target_arch = \"wasm32\")]\n        let handle: Result<raw_window_handle::RawWindowHandle, ()> = {\n            let _ = frame;\n            Err(())\n        };\n        #[cfg(not(target_arch = \"wasm32\"))]\n        let handle = frame.window_handle().map(|handle| handle.as_raw());\n        match handle {"
 
-# The editor: the desktop's `main` stays native-only; the recovery backup is off; a menu action tells the page which one
-# is running (see web.rs); and the files go to the in-memory ones: no `canonicalize`, and the images are written there.
-- file: src/main.rs
-  find: '^fn main\(\) -> eframe::Result \{'
-  before: "#[cfg(not(target_arch = \"wasm32\"))]\n"
-- file: src/main.rs
-  find: '(app\.studio\.recovery_enabled = )true;'
-  replace: "$1cfg!(not(target_arch = \"wasm32\"));"
-- file: src/studio.rs
-  find: 'pub\(super\) fn studio_action\(&mut self, s: &str\) -> bool \{'
-  after: "\n        // Playground's browser build: the page asks its dialogs after the frame (patches/aseprite.yaml).\n        #[cfg(target_arch = \"wasm32\")]\n        crate::web::action(s);"
-- file: src/formats.rs
+# The files are the in-memory ones: no `canonicalize`.
+- file: crates/pixelcraft-core/src/formats.rs
   find: 'path\.canonicalize\(\)(?=\s*\.map_err\(\|e\| format!\("\{\}: \{e\}", path\.display\(\)\)\)\?)'
   replace: "(if cfg!(target_arch = \"wasm32\") { Ok(path.to_path_buf()) } else { path.canonicalize() })"
+- file: crates/pixelcraft-desktop/src/file_path_dialog.rs
+  find: 'parent\s*\.canonicalize\(\)(?=\s*\.map\(\|parent\| parent\.join\(name\)\))'
+  replace: "(if cfg!(target_arch = \"wasm32\") { Ok(parent.to_path_buf()) } else { parent.canonicalize() })"
