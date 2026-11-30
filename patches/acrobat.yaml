@@ -4,9 +4,9 @@
 # Live editing in Playground sessions (patches/acrobat/live.diff + the playground-live crate, tools.yaml `live_kit`)
 # What it's for: people in a Playground session edit the session's PDFs together (each one the file plus its changed
 #   objects, merged per object and dictionary key; every PDF opened in the session reaches the others as a tab behind
-#   theirs, closing a tab is personal) and see each other's pointer, selected comment and the gesture under way (comments
-#   being drawn, moved or resized, text being selected or typed) on the pages they look at, with dots on the tabs for
-#   who is where.
+#   theirs, closing a tab is personal) and see each other's pointer, selected comment and the gesture under way (text
+#   being selected or typed) on the pages they look at, with dots on the tabs for who is where. (A comment being drawn,
+#   moved or resized is not sent: the annotation tool keeps that gesture private; the drawing of one that arrives stays.)
 # How: the adapter lives in new files: crates/ui-egui/live/live.rs (the shared PDFs, merge, adopt, Undo, presence and
 #   its drawing: pointers, tags, ghosts, outlines and easing the kit's, a drawing's strokes and bands PdfCraft's own;
 #   tab dots, Home's "In this session", the kept web runner and the app wrapper whose frames end with the session's
@@ -75,15 +75,16 @@
   find: 'Ok\(\s*Box::new\((?=\s*app\s*\)\s*\))'
   replace: 'Ok(pdfcraft_ui_egui::live::wrap('
 # Shared tabs: each tab of a PDF of the session shows dots in the colours of the others on it (in chrome::tab_strip,
-#   right after the statement that draws a document tab, the first `let response = tab(ui, …);`), and Home lists the
+#   chrome/doc_tabs.rs `strip`, right after the statement `let group_rects = paint_group_overlays(…);`, looping over
+#   the drawn `output.tab_rects` for the document views), and Home lists the
 #   session's PDFs ("In this session", above Recent) to go to or open again. Verify: the e2e's openTab step and the
 #   screenshots. If the document tab is drawn otherwise, call tab_dots(app, ui, i, rect) right after it with its index
 #   and rect; if Home's Recent section moves, call session_list(app, ui) before it.
 - live: true
-  file: crates/ui-egui/src/chrome.rs
-  find: 'let\s+response\s*=\s*tab\(\s*ui\b[^;]*;'
-  after: "\n                                #[cfg(target_arch = \"wasm32\")] crate::live::tab_dots(app, ui, i, response.rect);"
+  file: crates/ui-egui/src/chrome/doc_tabs.rs
+  find: 'let\s+group_rects\s*=\s*paint_group_overlays\([^;]*;'
+  after: "\n    #[cfg(target_arch = \"wasm32\")] for (key, rect) in &output.tab_rects { if let StripTab::View(k) = key && let Some(i) = app.tab_with_key(*k) { crate::live::tab_dots(app, ui, i, *rect); } }"
 - live: true
   file: crates/ui-egui/src/home.rs
-  find: 'let\s+mut\s+clear\s*=\s*false\s*;'
-  before: "#[cfg(target_arch = \"wasm32\")] crate::live::session_list(app, ui);\n            "
+  find: 'StartPlace::BeforeRecent\s*,\s*\|ui,\s*_\|\s*\{'
+  after: "\n            #[cfg(target_arch = \"wasm32\")] crate::live::session_list(app, ui);"

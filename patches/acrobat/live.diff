@@ -669,12 +669,10 @@ index 0000000..bb134c5
 +
 +/// The end of each frame, after the others were drawn: the presence look's (name tags in PdfCraft's semibold), then
 +/// the session's.
-+pub(crate) fn frame(app: &mut PdfCraftApp) {
-+    if let Some(ctx) = &app.ctx {
-+        presence::set_font(crate::theme::semibold(12.0));
-+        presence::end_frame(ctx);
-+    }
-+    STATE.with_borrow_mut(|s| (s.ctx.clone_from(&app.ctx), s.in_frame = true));
++pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
++    presence::set_font(egui::FontId::new(12.0, egui::FontFamily::Proportional));
++    presence::end_frame(ctx);
++    STATE.with_borrow_mut(|s| (s.ctx = Some(ctx.clone()), s.in_frame = true));
 +    let tabs = STATE.with_borrow(|s| s.docs.iter().filter(|d| !d.paused).filter_map(|d| d.tab).collect());
 +    pdfcraft_engine::live_playground::share(if playground_live::connected() { tabs } else { Vec::new() });
 +    playground_live::frame(app);
@@ -699,17 +697,18 @@ index 0000000..bb134c5
 +        cos?.resolve(dict.get(b"Annots")?).as_array()?.get(index)?.as_ref()
 +    };
 +    let same_pages = old.as_ref().map(|o| o.iter().map(|p| p.0).collect::<Vec<_>>()) == new.as_ref().map(|n| n.iter().map(|p| p.0).collect());
++    let ctx = STATE.with_borrow(|s| s.ctx.clone()).unwrap_or_default();
 +    for view in app.views.iter_mut().filter(|v| v.id == id) {
-+        let kept = view
-+            .comments
-+            .selected
-+            .filter(|&(page, index)| annot(&old, before, page, index).is_some_and(|r| annot(&new, doc.live_cos(), page, index) == Some(r)));
++        // The selected comments (the lead first) that are still where they were.
++        let kept: Vec<(usize, usize)> = (view.session.comments.selection().into_iter())
++            .filter(|&(page, index)| annot(&old, before, page, index).is_some_and(|r| annot(&new, doc.live_cos(), page, index) == Some(r)))
++            .collect();
 +        if same_pages {
-+            view.document_changed(&doc.info);
++            view.document_changed(&ctx, &doc.info);
 +        } else {
-+            view.document_replaced(&doc.info);
++            view.document_replaced(&ctx, &doc.info);
 +        }
-+        view.comments.selected = kept;
++        view.session.comments.select_keys(&kept);
 +    }
 +}
 +
@@ -799,7 +798,8 @@ index 0000000..bb134c5
 +        let bytes = base.doc.bytes().clone();
 +        let prepared = self.session.prepare_open(name, None, bytes.clone(), None).map_err(|e| e.to_string())?;
 +        let active = self.active;
-+        let id = self.finish_open(name, None, bytes.len(), prepared, false)?;
++        let ctx = STATE.with_borrow(|s| s.ctx.clone()).unwrap_or_default();
++        let id = self.finish_open(&ctx, name, None, bytes.len(), prepared, false)?;
 +        self.active = active;
 +        if let Err(e) = self.live_install(id, cos, base, name) {
 +            // Shown as the file it was opened from: never this PDF of the session.
@@ -887,26 +887,24 @@ index 0000000..bb134c5
 +            s.docs = docs;
 +            s.revision += 1;
 +        });
-+        if let Some(ctx) = &self.ctx {
++        if let Some(ctx) = STATE.with_borrow(|s| s.ctx.clone()) {
 +            ctx.request_repaint();
 +        }
 +        failed.map_or(Ok(()), Err)
 +    }
 +
 +    fn live_quiet(&self) -> bool {
-+        let gesture = self.views.iter().any(|v| {
-+            v.comments.gesture.is_some()
++        let gesture = self.views.iter().map(|v| &v.session).any(|v| {
++            v.comments.tool.in_flight().is_some()
++                || !v.comments.tool.drawing().is_empty()
 +                || v.comments.composer.is_some()
-+                || v.comments.editing.is_some()
++                || v.comments.panel.editing.is_some()
 +                || v.line_editor.is_some()
 +                || v.content.draft.is_some()
 +                || v.fill_text.is_some()
 +                || v.forms.focus.is_some()
 +                || v.pending_edit.is_some()
-+                || v.block_drag.is_some()
-+                || v.org_drag.is_some()
-+                || v.panel_drag.is_some()
-+                || v.marquee.is_some()
++                || v.is_box_dragging()
 +                || v.camera.is_some()
 +        });
 +        presence::quiet() && !gesture && !self.modal_open() && !self.palette_open
@@ -1048,25 +1046,21 @@ index 0000000..bb134c5
 +/// This person's presence on the shown PDF: the page of their gesture (else under the pointer, else the current one),
 +/// the pointer in its user space, the selected comment, and the gesture under way ([`Live::live_presence`]).
 +fn presence(app: &PdfCraftApp) -> Option<Value> {
-+    use crate::comments::{CommentTool as T, Gesture};
 +    let (i, id) = app.active_ids()?;
 +    let doc_id = session_id(id)?;
 +    let (ids, view, doc) = (ids(app, id)?, app.views.get(i)?, app.session.get(id)?);
 +    let info = &doc.info;
-+    let ctx = app.ctx.as_ref();
++    let ctx = STATE.with_borrow(|s| s.ctx.clone());
++    let ctx = ctx.as_ref();
 +    let latest = ctx.and_then(|ctx| ctx.pointer_hover_pos());
 +    let hover = latest.filter(|p| !view.organize && view.viewport_rect().contains(*p));
-+    let gesture = view.comments.gesture.as_ref();
 +    let pressed = ctx.is_some_and(|ctx| ctx.input(|i| i.pointer.primary_down()));
-+    let text = view.selection_quads(info).into_iter().next().filter(|_| pressed && gesture.is_none());
-+    let page = match gesture {
-+        Some(Gesture::Draw { page, .. } | Gesture::Move { page, .. } | Gesture::Resize { page, .. }) => *page,
-+        _ => (text.as_ref().map(|(page, _)| *page))
-+            .or_else(|| hover.and_then(|p| view.visible_page_rects().into_iter().find(|(_, r)| r.contains(p)).map(|(page, _)| page)))
-+            .unwrap_or(view.current),
-+    };
++    let text = view.session.selection_quads(info, view.view.rotation).into_iter().next().filter(|_| pressed);
++    let page = (text.as_ref().map(|(page, _)| *page))
++        .or_else(|| hover.and_then(|p| view.visible_page_rects().into_iter().find(|(_, r)| r.contains(p)).map(|(page, _)| page)))
++        .unwrap_or(view.current());
 +    let (num, page_info) = ids.pages.get(page)?;
-+    let selected = view.comments.selected.and_then(|(page, index)| ids.annot_at(page, index));
++    let selected = view.session.comments.primary().and_then(|(page, index)| ids.annot_at(page, index));
 +    let mut state = json!({ "doc": doc_id, "page": num, "selection": selected.into_iter().collect::<Vec<_>>() });
 +    let xf = view.page_xform(page);
 +    let user = |p: Pos2| {
@@ -1076,61 +1070,8 @@ index 0000000..bb134c5
 +    if let Some([x, y]) = hover.and_then(user) {
 +        state["pointer"] = json!([tenth(x), tenth(y)]);
 +    }
-+    let zoom = xf.map_or(1.0, |xf| xf.rect.width() / xf.pw.max(1.0)).max(1e-3);
-+    match gesture {
-+        Some(Gesture::Draw { tool, points, .. }) => {
-+            let name = match tool {
-+                T::Ink => "ink",
-+                T::Eraser => "eraser",
-+                T::Line => "line",
-+                T::Arrow => "arrow",
-+                T::Rectangle => "rect",
-+                T::Oval => "oval",
-+                T::Polygon => "polygon",
-+                T::PolyLine => "polyline",
-+                T::Cloud => "cloud",
-+                T::Callout => "callout",
-+                _ => "",
-+            };
-+            // Points closer than a pixel apart go, but the newest stays; clicked vertices end at the pointer.
-+            let min = 1.0 / f64::from(zoom);
-+            let mut kept: Vec<[f64; 2]> = Vec::new();
-+            for (k, p) in points.iter().enumerate().filter(|(_, p)| p.iter().all(|v| v.is_finite())) {
-+                if k + 1 == points.len() || kept.last().is_none_or(|q| (q[0] - p[0]).hypot(q[1] - p[1]) >= min) {
-+                    kept.push(*p);
-+                }
-+            }
-+            if tool.clicks_points()
-+                && let Some([x, y]) = latest.and_then(user)
-+            {
-+                kept.push([x.into(), y.into()]);
-+            }
-+            let newest = &kept[kept.len().saturating_sub(MAX_POINTS)..];
-+            let width = if *tool == T::Eraser { 12.0 / f64::from(zoom) } else { app.comment_prefs.style(*tool).width };
-+            if !name.is_empty() && !newest.is_empty() {
-+                let points: Vec<Value> = newest.iter().map(|p| json!([tenth(p[0]), tenth(p[1])])).collect();
-+                state["draw"] = json!({ "tool": name, "points": points, "width": tenth(width) });
-+            }
-+        }
-+        Some(&Gesture::Move { page, index, from }) | Some(&Gesture::Resize { page, index, from, .. }) => {
-+            let a = info.annotations.iter().find(|a| (a.page, a.index) == (page, index));
-+            if let (Some(a), Some(xf), Some(p), Some(n)) = (a, xf, latest, ids.annot_at(page, index)) {
-+                let r = xf.user_rect(info, page, a.rect);
-+                let r = match gesture {
-+                    Some(&Gesture::Resize { handle, aspect_ratio, .. }) => {
-+                        let shift = ctx.is_some_and(|ctx| ctx.input(|i| i.modifiers.shift));
-+                        let ratio = aspect_ratio.or((shift && r.width() > 0.0 && r.height() > 0.0).then(|| r.width() / r.height()));
-+                        resized(r, handle, p - from, ratio)
-+                    }
-+                    _ => r.translate(p - from),
-+                };
-+                if let (Some(a), Some(b)) = (user(r.left_top()), user(r.right_bottom())) {
-+                    state["ghost"] = json!({ "id": n, "rect": rect_value([a[0], a[1], b[0], b[1]]) });
-+                }
-+            }
-+        }
-+        _ => {}
-+    }
++    // The comment being drawn, moved or resized (state["draw"], state["ghost"]) is not shared: the annotation tool keeps
++    // that gesture to itself. The others still draw such a mark from a presence that has it.
 +    if let Some((_, quads)) = &text {
 +        let bbox = |q: &[f64; 8]| {
 +            let (xs, ys) = ([q[0], q[2], q[4], q[6]], [q[1], q[3], q[5], q[7]]);
@@ -1162,44 +1103,21 @@ index 0000000..bb134c5
 +    Some(state)
 +}
 +
-+/// A comment's box on screen `r` resized by dragging its `handle` by `d`, as the app resizes it: from a corner, the
-+/// proportions `ratio` (the box's own, or its current ones while Shift is held) stay.
-+fn resized(r: Rect, (hx, hy): (i8, i8), d: egui::Vec2, ratio: Option<f32>) -> Rect {
-+    let (sx, sy) = (f32::from(hx), f32::from(hy));
-+    if hx != 0
-+        && hy != 0
-+        && let Some(ratio) = ratio.filter(|v| v.is_finite() && *v > 0.0)
-+    {
-+        let width = (r.width() + sx * d.x).max((r.height() + sy * d.y) * ratio).max(4.0).max(4.0 * ratio);
-+        let anchor = pos2(if hx < 0 { r.right() } else { r.left() }, if hy < 0 { r.bottom() } else { r.top() });
-+        return Rect::from_two_pos(anchor, anchor + vec2(sx * width, sy * width / ratio));
-+    }
-+    let mut r = r;
-+    match hx {
-+        -1 => r.min.x += d.x,
-+        1 => r.max.x += d.x,
-+        _ => {}
-+    }
-+    match hy {
-+        -1 => r.min.y += d.y,
-+        1 => r.max.y += d.y,
-+        _ => {}
-+    }
-+    Rect::from_two_pos(r.min, r.max)
-+}
-+
 +/// Text being typed in `view`: its page, where (a user-space rectangle, or a point as one) and the text so far, in a
 +/// new comment, a comment edited in the Comments panel, a form field, Fill & Sign text, added text or a paragraph being
 +/// edited.
 +fn typing<'a>(view: &'a DocView, doc: &'a pdfcraft_engine::Document) -> Option<(usize, [f32; 4], &'a str)> {
 +    let at = |p: [f64; 2]| [p[0] as f32, p[1] as f32, p[0] as f32, p[1] as f32];
 +    let rect = |r: [f64; 4]| r.map(|v| v as f32);
++    let view = &view.session;
 +    if let Some(c) = &view.comments.composer {
 +        return Some((c.page, at(c.at), &c.text));
 +    }
-+    if let Some((page, index, text)) = &view.comments.editing {
-+        let a = doc.info.annotations.iter().find(|a| (a.page, a.index) == (*page, *index))?;
-+        return Some((*page, a.rect, text));
++    if let Some((thread, _, text)) = &view.comments.panel.editing {
++        // The thread's id is its root comment's: the page in the high 32 bits, the index in the low 32.
++        let (page, index) = ((thread.0 >> 32) as usize, (thread.0 & u64::from(u32::MAX)) as usize);
++        let a = doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))?;
++        return Some((page, a.rect, text));
 +    }
 +    if let Some(t) = &view.fill_text {
 +        return Some((t.page, at(t.at), &t.text));
@@ -1376,7 +1294,6 @@ index 0000000..bb134c5
 +/// Home's "In this session" (in a session, above Recent): a row for each PDF of the session, with dots in the colours
 +/// of the others on it; a click goes to it, opening it again when this person closed it.
 +pub(crate) fn session_list(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-+    use crate::theme::{self, Tokens};
 +    if !playground_live::connected() {
 +        return;
 +    }
@@ -1385,26 +1302,27 @@ index 0000000..bb134c5
 +    if rows.is_empty() {
 +        return;
 +    }
-+    let t = Tokens::get(ui.ctx());
-+    ui.label(egui::RichText::new("In this session").font(theme::semibold(17.0)));
++    ui.label(egui::RichText::new("In this session").size(17.0).strong());
 +    ui.add_space(8.0);
 +    let mut chosen = None;
 +    for (id, name, tab) in rows {
 +        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), egui::Sense::click());
-+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
-+        let press = theme::Press::track(ui, &resp);
-+        press.wash(ui, rect, 8, false);
-+        let body = rect.translate(press.offset());
-+        crate::icons::paint(ui, Rect::from_min_size(body.min + vec2(10.0, 11.0), vec2(24.0, 24.0)), "file-text", 22.0, Color32::from_rgb(0xE0, 0x3E, 0x3E));
++        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
++        if resp.hovered() || resp.is_pointer_button_down_on() {
++            ui.painter().rect_filled(rect, 8.0, ui.visuals().widgets.hovered.weak_bg_fill);
++        }
++        let text_color = ui.visuals().text_color();
++        let faint = ui.visuals().weak_text_color();
 +        let dots = on(id);
 +        for (k, color) in dots.iter().enumerate() {
-+            ui.painter().circle(pos2(body.right() - 20.0 - 11.0 * k as f32, body.center().y), 4.0, *color, Stroke::new(1.0, Color32::WHITE));
++            ui.painter().circle(pos2(rect.right() - 20.0 - 11.0 * k as f32, rect.center().y), 4.0, *color, Stroke::new(1.0, Color32::WHITE));
 +        }
-+        let width = body.right() - 36.0 - 11.0 * dots.len() as f32 - (body.left() + 46.0);
++        let (left, width) = (rect.left() + 46.0, rect.right() - 36.0 - 11.0 * dots.len() as f32 - (rect.left() + 46.0));
 +        let detail = if tab.is_some() { "Open in a tab" } else { "Closed here: open it again" };
-+        crate::widgets::row_text(ui, body.min + vec2(46.0, 15.0), &name, theme::medium(13.5), t.text, width);
-+        crate::widgets::row_text(ui, body.min + vec2(46.0, 32.0), detail, theme::regular(11.0), t.text_faint, width);
-+        if theme::hand(resp).on_hover_text(if tab.is_some() { "Go to it" } else { "Open it again" }).clicked() {
++        let painter = ui.painter().with_clip_rect(Rect::from_min_size(pos2(left, rect.top()), vec2(width.max(0.0), rect.height())));
++        painter.text(pos2(left, rect.top() + 15.0), egui::Align2::LEFT_TOP, &name, egui::FontId::proportional(13.5), text_color);
++        painter.text(pos2(left, rect.top() + 32.0), egui::Align2::LEFT_TOP, detail, egui::FontId::proportional(11.0), faint);
++        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if tab.is_some() { "Go to it" } else { "Open it again" }).clicked() {
 +            chosen = Some((id, tab));
 +        }
 +    }
@@ -1481,7 +1399,8 @@ index 0000000..bb134c5
 +
 +    fn ui(&mut self, ui: &mut egui::Ui, f: &mut eframe::Frame) {
 +        self.0.ui(ui, f);
-+        frame(&mut self.0);
++        let ctx = ui.ctx().clone();
++        frame(&mut self.0, &ctx);
 +    }
 +
 +    /// The app itself, which the session reaches through the runner.
@@ -1572,7 +1491,7 @@ index 0000000..bb134c5
 +        let done = std::rc::Rc::new(std::cell::RefCell::new(None));
 +        let to = done.clone();
 +        queue(Some(canonical(before)), canonical(after), Box::new(move |r| *to.borrow_mut() = Some(r)));
-+        frame(app);
++        frame(app, &egui::Context::default());
 +        done.take()
 +    }
 +
@@ -1600,7 +1519,7 @@ index 0000000..bb134c5
 +        let mine = app.live_document();
 +        let id = app.views[0].id;
 +        let saved = app.session.save_bytes(id).unwrap();
-+        frame(&mut app);
++        frame(&mut app, &egui::Context::default());
 +        app.session.mark_saved(id, saved, None).unwrap();
 +        assert_eq!(app.live_document(), mine, "a save does not change the shared document");
 +
@@ -1608,7 +1527,7 @@ index 0000000..bb134c5
 +        app.palette_open = true;
 +        assert!(receive(&mut app, &mine, &remote).is_none() && checkpoint(&app) == Err("busy".into()), "a busy app waits");
 +        app.palette_open = false;
-+        frame(&mut app);
++        frame(&mut app, &egui::Context::default());
 +        assert_eq!(canonical(&app.live_document()), canonical(&remote), "same document, same bytes");
 +        assert_eq!((app.views[0].zoom, app.views[0].current), (3.0, 1), "this person's view stays");
 +        let doc = app.session.get(id).unwrap();
@@ -1618,12 +1537,12 @@ index 0000000..bb134c5
 +    }
 +
 +    #[test]
-+    fn presence_names_the_pdf_page_selected_comment_and_a_drawing_under_way() {
-+        use crate::comments::{CommentTool, Gesture};
++    fn presence_names_the_pdf_page_and_selected_comment() {
 +        let mut app = app_with(2);
 +        assert!(app.apply_edit(note(1, "mine")));
 +        let doc = app.live_document()["documents"][0]["id"].clone();
-+        (app.views[0].current, app.views[0].comments.selected) = (1, Some((1, 0)));
++        app.views[0].view.current = 1;
++        app.views[0].session.comments.select_keys(&[(1, 0)]);
 +        let id = app.views[0].id;
 +        let cos = app.session.get(id).unwrap().live_cos().unwrap().clone();
 +        let pages = pdfcraft_model::pages(&cos);
@@ -1631,10 +1550,6 @@ index 0000000..bb134c5
 +        let rest = json!({"doc": doc, "page": pages[1].obj.num, "selection": [comment.num]});
 +        assert_eq!(app.live_presence(), rest, "no pointer off the canvas");
 +        assert_eq!(ids(&app, id).unwrap().annots[&comment.num].page, 1, "the others' outline finds it by its number");
-+        let points = vec![[10.0, 20.0], [10.2, 20.3], [60.04, 80.0]];
-+        app.views[0].comments.gesture = Some(Gesture::Draw { page: 1, tool: CommentTool::Rectangle, points });
-+        let drawing = app.live_presence();
-+        assert_eq!((&drawing["draw"]["tool"], &drawing["draw"]["points"]), (&json!("rect"), &json!([[10.0, 20.0], [60.0, 80.0]])), "a rubber band where it is drawn");
 +        disconnect();
 +    }
 +
@@ -1677,16 +1592,16 @@ index 0000000..bb134c5
 +        let mut app = app_with(3);
 +        assert!(app.apply_edit(note(0, "mine")));
 +        let mine = app.live_document();
-+        app.views[0].comments.selected = Some((0, 0));
++        app.views[0].session.comments.select_keys(&[(0, 0)]);
 +        let turned = edited(&mine, vec![rotate(2, 90)]);
 +        assert!(matches!(receive(&mut app, &mine, &turned), Some(Ok(None))));
-+        assert_eq!(app.views[0].comments.selected, Some((0, 0)), "the same pages: the selection stays");
++        assert_eq!(app.views[0].session.comments.selection(), vec![(0, 0)], "the same pages: the selection stays");
 +
 +        app.views[0].pending_redaction = Some((2, vec![[0.0; 8]]));
 +        let fewer = edited(&turned, vec![Edit::DeletePages { pages: vec![1] }]);
 +        assert!(matches!(receive(&mut app, &turned, &fewer), Some(Ok(None))));
 +        assert!(app.views[0].pending_redaction.is_none(), "no stale page index survives a page change");
-+        assert_eq!(app.views[0].comments.selected, Some((0, 0)), "its comment is where it was");
++        assert_eq!(app.views[0].session.comments.selection(), vec![(0, 0)], "its comment is where it was");
 +        disconnect();
 +    }
 +
