@@ -288,19 +288,23 @@ index 0000000..2b3f12a
 +}
 +
 +macro_rules! fields {
-+    ($($f:ident),*) => {
++    ([$($l:ident),*] $($f:ident),*) => {
 +        fn put(d: &Drawing, m: &mut Map<String, Value>) -> serde_json::Result<()> {
++            $(m.insert(stringify!($l).into(), serde_json::to_value(&d.$l)?);)*
 +            $(m.insert(stringify!($f).into(), serde_json::to_value(&d.$f)?);)*
 +            Ok(())
 +        }
 +        fn take(d: &mut Drawing, m: &mut Map<String, Value>) -> serde_json::Result<()> {
++            // Named lists are serialized as arrays and rebuilt from one.
++            $(d.$l = serde_json::from_value::<Vec<_>>(m.remove(stringify!($l)).unwrap_or_default())?.into();)*
 +            $(d.$f = serde_json::from_value(m.remove(stringify!($f)).unwrap_or_default())?;)*
 +            Ok(())
 +        }
 +    };
 +}
 +fields!(
-+    layers, linetypes, text_styles, dim_styles, mleader_styles, table_styles, mline_styles, views, ucss, layer_states,
++    [layers, linetypes, text_styles, dim_styles, table_styles]
++    mleader_styles, mline_styles, views, ucss, layer_states,
 +    groups, plot_style_tables, constraints, parametric, scales, handseed
 +);
 +
@@ -391,7 +395,7 @@ index 0000000..2b3f12a
 +        layout.entities = store_from(items, old.unwrap_or_default())?;
 +        layouts.push(layout);
 +    }
-+    d.layouts = layouts;
++    d.layouts = layouts.into();
 +    let mut blocks = std::collections::BTreeMap::new();
 +    for (name, mut value) in serde_json::from_value::<Map<String, Value>>(m.remove("blocks").unwrap_or_default())? {
 +        let items = value.as_object_mut().and_then(|v| v.remove("entities"));
@@ -404,7 +408,7 @@ index 0000000..2b3f12a
 +        };
 +        blocks.insert(name, block);
 +    }
-+    d.blocks = blocks;
++    d.blocks = blocks.into();
 +    Ok(())
 +}
 +
