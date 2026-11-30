@@ -525,10 +525,20 @@ index 0000000..394604b
 +    }
 +}
 +
-+/// Dots on document tab `i` (`rect`) for the others on its document.
-+pub fn tab(app: &DesignApp, ui: &egui::Ui, i: usize, rect: egui::Rect) {
-+    if let Some(doc) = app.session.documents().get(i).and_then(|d| session_id(d.uid)) {
-+        dots(ui.painter(), pos2(rect.center().x, rect.bottom() - 5.0), doc);
++/// Dots under each document tab for the others on its document. Called as the tab strip starts, so it paints on the
++/// foreground layer (over the tabs) where the tabs sit, each taken as an equal share of the strip up to 260 pt.
++pub fn tabs(app: &DesignApp, ui: &egui::Ui) {
++    let docs = app.session.documents();
++    if docs.is_empty() {
++        return;
++    }
++    let strip = ui.available_rect_before_wrap();
++    let w = (strip.width() / docs.len() as f32).min(260.0);
++    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("live_tab_dots")));
++    for (i, d) in docs.iter().enumerate() {
++        if let Some(doc) = session_id(d.uid) {
++            dots(&painter, pos2(strip.min.x + w * (i as f32 + 0.5), strip.min.y + 23.0), doc);
++        }
 +    }
 +}
 +

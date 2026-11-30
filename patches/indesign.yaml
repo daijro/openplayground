@@ -80,13 +80,13 @@
   file: crates/ui-egui/src/**/*.rs
   find: 'fn\s+draw_selection\s*\([^{]*\{'
   after: "\n    #[cfg(target_arch = \"wasm32\")] crate::canvas::live::draw(app, painter, xf);"
-# Each document tab shows dots for the others on its document (before the tab strip moves on to the next tab); the
+# Each document tab shows dots for the others on its document (called as doc_tabs starts, painting over the strip); the
 # start screen lists the session's documents closed here, to open again (after its community card).
 - live: true
   file: crates/ui-egui/src/**/*.rs
-  find: '^[ \t]*edges\.push\(\(r\.min\.x,\s*r\.max\.x\)\);'
-  before: "        #[cfg(target_arch = \"wasm32\")] crate::canvas::live::tab(app, ui, i, r);\n"
+  find: 'pub\s+fn\s+doc_tabs\s*\(\s*app\s*:\s*&mut\s+DesignApp\b[^{]*\{'
+  after: "\n    #[cfg(target_arch = \"wasm32\")] crate::canvas::live::tabs(app, ui);"
 - live: true
-  file: crates/ui-egui/src/**/*.rs
-  find: '^[ \t]*community_card\(app,\s*ui\);'
-  after: "\n            #[cfg(target_arch = \"wasm32\")] crate::canvas::live::home(app, ui);"
+  file: crates/ui-egui/src/chrome/start_screen.rs
+  find: '^[ \t]*(?:recent_files\(app,\s*ui\);|if !rows\.is_empty\(\) \{)'
+  before: "                #[cfg(target_arch = \"wasm32\")] crate::canvas::live::home(app, ui);\n"
