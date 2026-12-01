@@ -216,6 +216,7 @@
   after: "\n// Playground's browser build: the clock, files and threads (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\nuse procraft_engine::playground::std;\n"
 - {file: crates/gpu/src/lib.rs, find: *end, after: &stdp "\n// Playground's browser build: the clock, files and threads, and no waiting on the GPU (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\nuse procraft_engine::playground::{pollster, std};\n"}
 - {file: crates/gpu/src/canvas.rs, find: *end, after: *stdp}
+- {file: crates/gpu/src/slow_model.rs, find: *end, after: *std}
 - {file: crates/core/src/frame.rs, find: *end, after: *stdp}
 
 # What the one thread can't do as a thread did. Opening an artwork reads its layers on workers that send them over a
