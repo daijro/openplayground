@@ -1,6 +1,6 @@
 {
   "photoshop": "v0.23.1+d4242fae",
-  "photoshop@head": "head-70065d7+d4242fae",
+  "photoshop@head": "head-be77299+d4242fae",
   "illustrator": "v0.24.1+f32b6ac1",
   "illustrator@head": "head-ce37ec3+428ea7b9",
   "coreldraw@head": "head-516c7e0+0b77180e",
@@ -25,7 +25,7 @@
   "powerpoint": "v0.20.0+f21c9f69",
   "powerpoint@head": "head-03365c2+f21c9f69",
   "onenote": "v0.0.26+c00937d5",
-  "onenote@head": "head-f913826+c00937d5",
+  "onenote@head": "head-a8102d6+c00937d5",
   "notepad@head": "head-d604d99+b8c5a6f9",
   "outlook": "v0.16.0+612d59eb",
   "outlook@head": "head-5df5365+612d59eb",
