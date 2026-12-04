@@ -291,3 +291,9 @@
 - file: desktop/src/main.rs
   find: '^    match std::panic::catch_unwind\(std::panic::AssertUnwindSafe\(\|\| event_loop\.run_app\(&mut app\)\)\) \{\n'
   before: "    #[cfg(target_arch = \"wasm32\")]\n    {\n        // the page's loop, which doesn't end\n        use winit::platform::web::EventLoopExtWebSys;\n        event_loop.spawn_app(app);\n        return;\n    }\n"
+
+# The system's trash has no version for a page (trash.rs has Windows, Mac and unix ones): the page has none, so a deleted artwork is
+# erased (to_trash refuses, and `delete` erases it as it does where the trash won't take it).
+- file: desktop/src/trash.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: no trash on a page (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\npub const DELETED_GO: &str = \"Deleted artworks are erased.\";\n\n#[cfg(target_arch = \"wasm32\")]\nfn to_trash(_path: &Path) -> Result<(), String> {\n    Err(\"a page has no trash\".to_owned())\n}\n"
