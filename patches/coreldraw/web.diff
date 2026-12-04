@@ -175,7 +175,7 @@ index 0000000..e0365df
 +            } else {
 +                crate::drop_files::DropOn::NoDrawing
 +            };
-+            app.drop_file(&path, on);
++            app.drop_file(&path, on, None);
 +        }
 +        crate::files::forget(&path);
 +    }
