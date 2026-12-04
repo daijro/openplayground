@@ -254,9 +254,6 @@
 
 # The gallery's Delete goes to the system's trash (trash.rs), which has a version for Windows, Mac and unix only: on a page there is no
 # trash, so `to_trash` refuses and the gallery's own erasing (as before) takes over. If upstream gives wasm32 its own, delete this.
-- file: desktop/src/trash.rs
-  find: '(?![\s\S])'
-  after: "\n// Playground's browser build: no trash on a page; paintings are erased (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\npub const DELETED_GO: &str = \"This can't be undone.\";\n#[cfg(target_arch = \"wasm32\")]\nfn to_trash(_path: &Path) -> Result<(), String> {\n    Err(\"no trash on a page\".to_owned())\n}\n"
 
 # `Path::metadata` (the real std's) gives the real SystemTime, which web-time's epoch can't be taken from: the real std's own.
 - file: desktop/src/canvas_info.rs
