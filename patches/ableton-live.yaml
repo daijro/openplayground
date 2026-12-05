@@ -352,6 +352,9 @@
 - file: crates/ui/src/app/exports.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: the clock (patches/ableton-live.yaml).\n#[cfg(target_arch = \"wasm32\")] use suhina_playground::std;\n"
+- file: crates/ui/src/app/plugin_host.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock (patches/ableton-live.yaml).\n#[cfg(target_arch = \"wasm32\")] use suhina_playground::std;\n"
 - file: crates/ui/src/app/audio_settings.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: the clock (patches/ableton-live.yaml).\n#[cfg(target_arch = \"wasm32\")] use suhina_playground::std;\n"
@@ -382,6 +385,38 @@
 - file: crates/media/src/write.rs
   find: '^fn write_mp3\('
   replace: "#[cfg(target_arch = \"wasm32\")]\nfn write_mp3(_path: &Path, _samples: &[f32], _spec: &AudioFileSpec) -> Result<(), String> {\n    Err(\"MP3 export is not available in the browser (its encoder is C code): choose WAV or FLAC.\".into())\n}\n#[cfg(not(target_arch = \"wasm32\"))]\nfn write_mp3("
+
+# Rules 93-101: a MIXER_NESTED parameter (engine's `nested_param`) packs group, branch, device and parameter into one
+# usize with 20+12+12+16 bits, which overflows wasm32's 32-bit usize (a compile error). On wasm the fields get 8, 6, 6 and 12
+# bits instead (values past them are clamped, as upstream clamps); native keeps upstream's layout. Anchored on the
+# NESTED_* constants and the shifts that use them; if upstream changes the packing, follow it or drop these rules.
+- file: crates/engine/src/lib.rs
+  find: '^const NESTED_GROUPS: usize = 1 << 20;'
+  replace: "#[cfg(not(target_arch = \"wasm32\"))] const NESTED_GROUPS: usize = 1 << 20;\n#[cfg(target_arch = \"wasm32\")] const NESTED_GROUPS: usize = 1 << 8;\n#[cfg(not(target_arch = \"wasm32\"))] const NESTED_SHIFTS: [u32; 3] = [40, 28, 16];\n#[cfg(target_arch = \"wasm32\")] const NESTED_SHIFTS: [u32; 3] = [24, 18, 12];"
+- file: crates/engine/src/lib.rs
+  find: '^const NESTED_ITEMS: usize = 1 << 12;'
+  replace: "#[cfg(not(target_arch = \"wasm32\"))] const NESTED_ITEMS: usize = 1 << 12;\n#[cfg(target_arch = \"wasm32\")] const NESTED_ITEMS: usize = 1 << 6;"
+- file: crates/engine/src/lib.rs
+  find: '^const NESTED_PARAMS: usize = 1 << 16;'
+  replace: "#[cfg(not(target_arch = \"wasm32\"))] const NESTED_PARAMS: usize = 1 << 16;\n#[cfg(target_arch = \"wasm32\")] const NESTED_PARAMS: usize = 1 << 12;"
+- file: crates/engine/src/lib.rs
+  find: 'NESTED_GROUPS - 1\) << 40\)'
+  replace: 'NESTED_GROUPS - 1) << NESTED_SHIFTS[0])'
+- file: crates/engine/src/lib.rs
+  find: 'NESTED_ITEMS - 1\) << 28\)'
+  replace: 'NESTED_ITEMS - 1) << NESTED_SHIFTS[1])'
+- file: crates/engine/src/lib.rs
+  find: 'NESTED_ITEMS - 1\) << 16\)'
+  replace: 'NESTED_ITEMS - 1) << NESTED_SHIFTS[2])'
+- file: crates/engine/src/lib.rs
+  find: '\(param >> 40\)'
+  replace: '(param >> NESTED_SHIFTS[0])'
+- file: crates/engine/src/lib.rs
+  find: '\(param >> 28\)'
+  replace: '(param >> NESTED_SHIFTS[1])'
+- file: crates/engine/src/lib.rs
+  find: '\(param >> 16\)'
+  replace: '(param >> NESTED_SHIFTS[2])'
 
 # Live editing in Playground sessions (patches/ableton-live/live.diff + the playground-live crate, tools.yaml live_kit)
 # What it's for: people in a Playground session work on the same project at once: clips and their notes, audio clip
