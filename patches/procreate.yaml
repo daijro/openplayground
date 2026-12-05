@@ -51,6 +51,25 @@
 - file: crates/engine/Cargo.toml
   find: '(?![\s\S])'
   after: "\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nweb-time = \"1\"\n"
+# The plug-in host's deadlines (`Instant`) are the app's, which on the page are web-time's: it takes web-time's clock too.
+- file: crates/craft-plugin-host/Cargo.toml
+  find: '(?![\s\S])'
+  after: "\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nweb-time = \"1\"\n"
+- file: crates/craft-plugin-host/src/runtime/mod.rs
+  find: '^use std::time::Instant;'
+  replace: "#[cfg(not(target_arch = \"wasm32\"))]\nuse std::time::Instant;\n#[cfg(target_arch = \"wasm32\")]\nuse web_time::Instant;"
+- file: crates/craft-plugin-host/src/doors.rs
+  find: '^use std::time::Instant;'
+  replace: "#[cfg(not(target_arch = \"wasm32\"))]\nuse std::time::Instant;\n#[cfg(target_arch = \"wasm32\")]\nuse web_time::Instant;"
+- file: crates/craft-plugin-host/src/brushes.rs
+  find: '^use std::time::\{Duration, Instant\};'
+  replace: "use std::time::Duration;\n#[cfg(not(target_arch = \"wasm32\"))]\nuse std::time::Instant;\n#[cfg(target_arch = \"wasm32\")]\nuse web_time::Instant;"
+- file: crates/craft-plugin-host/src/dispatch.rs
+  find: '^use std::time::\{Duration, Instant\};'
+  replace: "use std::time::Duration;\n#[cfg(not(target_arch = \"wasm32\"))]\nuse std::time::Instant;\n#[cfg(target_arch = \"wasm32\")]\nuse web_time::Instant;"
+- file: crates/craft-plugin-host/src/runtime/compiler.rs
+  find: '^use std::time::\{Duration, Instant\};'
+  replace: "use std::time::Duration;\n#[cfg(not(target_arch = \"wasm32\"))]\nuse std::time::Instant;\n#[cfg(target_arch = \"wasm32\")]\nuse web_time::Instant;"
 - file: crates/gpu/Cargo.toml
   find: '(?![\s\S])'
   after: "\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nwgpu = { workspace = true, features = [\"webgpu\", \"fragile-send-sync-non-atomic-wasm\"] }\nnaga = { version = \"30\", default-features = false, features = [\"wgsl-in\"] }\nwasm-bindgen = \"0.2\"\njs-sys = \"0.3\"\nweb-sys = { version = \"0.3\", features = [\"Window\", \"Document\", \"Element\", \"HtmlCanvasElement\", \"CanvasRenderingContext2d\", \"ImageData\"] }\n"
@@ -132,6 +151,15 @@
 - {file: crates/core/src/guide.rs, find: *end, after: *std}
 - {file: crates/core/src/pacing.rs, find: *end, after: *std}
 - {file: crates/core/src/held.rs, find: *end, after: *std}
+- file: crates/core/src/stroke_lag.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock, files and threads (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\nuse procraft_engine::playground::std;\n"
+- file: crates/core/src/plugin_host.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock, files and threads (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\nuse procraft_engine::playground::std;\n"
+- file: crates/core/src/frame_costs.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock, files and threads (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\nuse procraft_engine::playground::std;\n"
 - {file: crates/core/src/plugin_artwork.rs, find: *end, after: *std}
 # The frame loop (which never starts here) waits on a Condvar until an `Instant` of the shimmed clock; parking_lot's `wait_until`
 # takes std's, so it waits for the time left instead. If upstream moves the waits, shim what the compiler names.
@@ -170,6 +198,12 @@
 - {file: crates/core/src/transform.rs, find: *end, after: *std}
 - {file: crates/core/src/touch/pen.rs, find: *end, after: *std}
 - {file: desktop/src/actions.rs, find: *end, after: *std}
+- file: desktop/src/frame_pace.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock, files and threads (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\nuse procraft_engine::playground::std;\n"
+- file: desktop/src/held_layers.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock, files and threads (patches/procreate.yaml).\n#[cfg(target_arch = \"wasm32\")]\nuse procraft_engine::playground::std;\n"
 - {file: desktop/src/alert.rs, find: *end, after: *std}
 - {file: desktop/src/animated_export.rs, find: *end, after: *std}
 - {file: desktop/src/animation.rs, find: *end, after: *std}
