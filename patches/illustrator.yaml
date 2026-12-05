@@ -26,17 +26,19 @@
 #   - Documents naming installed fonts find them, by family (SVG) or PostScript name (as PDF, EPS and .ai do).
 # If VectorCraft's browser build gains its own installed fonts, delete these rules (rule 5's bridge last).
 
-# Rule 1/11: the browser's fonts in the font database, as the native build catalogs the installed ones.
+# Rule 1/11: the browser's fonts in the font database.
 # What it's for: the font menus list every family the browser lists, and type set in one finds it.
-# How: add_web_fonts() files each {family, style, PostScript name} in the catalog (the native scan's, empty on
-#   the web), with the PostScript name where the native catalog keeps the file's path, plus the PostScript name
-#   maps, and bumps the generation (menus rebuild). No font data is read. load_web() (rule 2) starts loading a
-#   face through WEB_FONTS.load; the bytes come back through add_font, which bumps the generation again.
-#   use_web_fonts() sets the hooks (rule 5); request_web_fonts() is for the font menus (rule 6).
+# How: the list the shell gives (family, style, PostScript name) is kept in WEB_LIST beside the font database's
+#   catalog (which scans files; the web build has none), and the lookups that read the catalog read it too
+#   (rules 1b–1f): the family list, a family's styles and closest style, the installed-family test and
+#   PostScript names. add_web_fonts() sets the list and bumps the generation (menus rebuild). No font data is
+#   read. load_web() (rule 2) starts loading a face through WEB_FONTS.load; the bytes come back through
+#   add_font, which bumps the generation again. use_web_fonts() sets the hooks (rule 5); request_web_fonts() is
+#   for the font menus (rule 6).
 # Verify: with the fonts allowed, select text: Properties › Character's font menu lists e.g. DejaVu Serif, and
 #   its styles.
-# If upstream changes: keep add_web_fonts filling whatever the native scan fills (catalog, PostScript names,
-#   aliases); drop it once the web build lists installed fonts itself.
+# If upstream changes: keep add_web_fonts feeding whatever the native scan feeds (family list, styles,
+#   PostScript names); drop it once the web build lists installed fonts itself.
 - file: crates/text/src/fontdb{,/db}.rs
   find: '^impl FontDb \{\n'
   before: |
@@ -44,6 +46,10 @@
     /// and `request` (the list), set by the web crate's bridge ([`FontDb::use_web_fonts`]).
     #[cfg(target_arch = "wasm32")]
     static WEB_FONTS: std::sync::OnceLock<(fn(&str), fn())> = std::sync::OnceLock::new();
+
+    /// playground: the faces the browser lists: (family, style, PostScript name).
+    #[cfg(target_arch = "wasm32")]
+    static WEB_LIST: std::sync::RwLock<Vec<(String, String, String)>> = std::sync::RwLock::new(Vec::new());
 
     /// playground: a name as the font database keys it: lowercase letters and digits only.
     #[cfg(target_arch = "wasm32")]
@@ -68,28 +74,40 @@
             }
         }
 
-        /// playground: catalog the fonts the browser lists, (family, style, PostScript name) each, as the native
-        /// scan catalogs the installed ones: listed, found by PostScript name, loaded when first used.
+        /// playground: the fonts the browser lists, (family, style, PostScript name) each: listed, found by
+        /// PostScript name, loaded when first used.
         #[cfg(target_arch = "wasm32")]
         pub fn add_web_fonts(&self, fonts: &[(String, String, String)]) {
-            {
-                let mut catalog = self.catalog.write().unwrap_or_else(|e| e.into_inner());
-                let mut postscript = self.postscript.write().unwrap_or_else(|e| e.into_inner());
-                let mut aliases = self.aliases.write().unwrap_or_else(|e| e.into_inner());
-                for (family, style, ps) in fonts {
-                    postscript.insert(web_norm(ps), (family.clone(), style.clone()));
-                    aliases.entry(web_norm(ps)).or_default().push(Alias { family: family.clone(), style: Some(style.clone()), paired: None });
-                    let entry = catalog.entry(family.to_ascii_lowercase()).or_default();
-                    if entry.name.is_empty() {
-                        entry.name = family.clone();
-                    }
-                    if !entry.faces.iter().any(|f| f.style.eq_ignore_ascii_case(style)) {
-                        let (weight, italic) = (style_weight(style), style_italic(style));
-                        entry.faces.push(CatalogFace { style: style.clone(), path: PathBuf::from(ps), weight, italic });
-                    }
-                }
-            }
+            *WEB_LIST.write().unwrap_or_else(|e| e.into_inner()) = fonts.to_vec();
             self.changed();
+        }
+
+        /// playground: the browser's families.
+        #[cfg(target_arch = "wasm32")]
+        pub(super) fn web_families(&self) -> Vec<String> {
+            WEB_LIST.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(f, _, _)| f.clone()).collect()
+        }
+
+        /// playground: does the browser list `family` (any ASCII case)?
+        #[cfg(target_arch = "wasm32")]
+        pub(super) fn web_has_family(&self, family: &str) -> bool {
+            WEB_LIST.read().unwrap_or_else(|e| e.into_inner()).iter().any(|(f, _, _)| f.eq_ignore_ascii_case(family))
+        }
+
+        /// playground: (italic, weight, style) of each style the browser lists for `family`.
+        #[cfg(target_arch = "wasm32")]
+        pub(super) fn web_styles(&self, family: &str) -> Vec<(bool, f32, String)> {
+            let list = WEB_LIST.read().unwrap_or_else(|e| e.into_inner());
+            let of = list.iter().filter(|(f, _, _)| f.eq_ignore_ascii_case(family));
+            of.map(|(_, s, _)| (super::build::style_italic(s), super::build::style_weight(s), s.clone())).collect()
+        }
+
+        /// playground: the (family, style) of the browser's face of PostScript name `name`.
+        #[cfg(target_arch = "wasm32")]
+        pub(super) fn web_postscript(&self, name: &str) -> Option<(String, String)> {
+            let key = web_norm(name);
+            let list = WEB_LIST.read().unwrap_or_else(|e| e.into_inner());
+            list.iter().find(|(_, _, ps)| web_norm(ps) == key).map(|(f, s, _)| (f.clone(), s.clone()))
         }
 
         /// playground: start loading the browser's font for `family` / `style`: that style, else (`any_style`)
@@ -98,38 +116,96 @@
         pub(super) fn load_web(&self, family: &str, style: &str, any_style: bool) {
             let Some((load, _)) = WEB_FONTS.get() else { return };
             let name = {
-                let catalog = self.read_catalog();
-                let Some(c) = catalog.get(&family.to_ascii_lowercase()) else { return };
-                let (ns, tw, ti) = (web_norm(style), style_weight(style), style_italic(style));
-                let off = |f: &&CatalogFace| (f.weight - tw).abs() + if f.italic != ti { 1000.0 } else { 0.0 };
-                let exact = c.faces.iter().find(|f| web_norm(&f.style) == ns);
-                let Some(f) = exact.or_else(|| c.faces.iter().filter(|_| any_style).min_by(|a, b| off(a).total_cmp(&off(b)))) else { return };
-                f.path.to_string_lossy().into_owned()
+                let list = WEB_LIST.read().unwrap_or_else(|e| e.into_inner());
+                let (ns, tw, ti) = (web_norm(style), super::build::style_weight(style), super::build::style_italic(style));
+                let of = || list.iter().filter(|(f, _, _)| f.eq_ignore_ascii_case(family));
+                let off = |s: &str| (super::build::style_weight(s) - tw).abs() + if super::build::style_italic(s) != ti { 1000.0 } else { 0.0 };
+                let exact = of().find(|(_, s, _)| web_norm(s) == ns);
+                let Some((_, _, ps)) = exact.or_else(|| of().filter(|_| any_style).min_by(|a, b| off(&a.1).total_cmp(&off(&b.1)))) else { return };
+                ps.clone()
             };
             load(&name);
         }
 
 
-# Rule 1b/11: the names rule 1's code uses, in the module where upstream's font database lives.
-# What it's for: where upstream has split its font database into modules (fontdb/db.rs), the wasm build there
-#   imports the catalog types only for native builds; where it is one file, they are all in scope.
-# How: drops the native-only condition from those imports (the alternative at the end of the file matches, and
-#   changes nothing, where the types are defined in the file itself).
-# Verify: the wasm build compiles.
-# If upstream changes: delete once the imports are unconditional, or with rule 1.
+# Rule 1b/11: the browser's families in the family list.
+# What it's for: font menus and lists show the browser's families (rule 1).
+# How: adds them to the list FontDb::family_list builds from the loaded faces and the catalog.
+# Verify: rule 1's.
+# If upstream changes: anchor on where family_list gathers the installed families.
 - file: crates/text/src/fontdb{,/db}.rs
-  find: '^#\[cfg\(not\(target_arch = "wasm32"\)\)\]\n(use super::build::\{style_italic, style_weight\};\n)#\[cfg\(not\(target_arch = "wasm32"\)\)\]\n(use super::cache::CatalogFace;\n)|^(?=struct CatalogFace \{)'
-  replace: '$1$2'
+  find: 'v\.extend\(installed\.iter\(\)\.cloned\(\)\);'
+  after: |2-
 
-# Rule 1c/11: the alias type rule 1's code uses, in the module where upstream's font database lives.
-# What it's for: add_web_fonts files PostScript-name aliases; the wasm build imports Alias only for native builds.
-# How: drops the native-only condition from the import of Alias (nothing matches, and nothing changes, where
-#   the import has no condition or Alias is defined in the file itself).
-# Verify: the wasm build compiles.
-# If upstream changes: delete once the import is unconditional, or with rule 1.
+            #[cfg(target_arch = "wasm32")]
+            v.extend(self.web_families());
+
+# Rule 1c/11: the browser's styles in a family's styles.
+# What it's for: the style menus list each style of the browser's families (rule 1).
+# How: FontDb::styles starts its list with the browser's styles of the family.
+# Verify: rule 1's.
+# If upstream changes: anchor on where styles starts its list.
 - file: crates/text/src/fontdb{,/db}.rs
-  find: '^#\[cfg\(not\(target_arch = "wasm32"\)\)\]\n(?=use super::traits::\{Alias, FaceStyle\};)'
-  replace: ''
+  find: 'let mut v: Vec<\(bool, f32, String\)> = Vec::new\(\);'
+  after: |2-
+
+            #[cfg(target_arch = "wasm32")]
+            for (italic, weight, style) in self.web_styles(family) {
+                if !v.iter().any(|(_, _, s)| s.eq_ignore_ascii_case(&style)) {
+                    v.push((italic, weight, style));
+                }
+            }
+
+# Rule 1d/11: the browser's styles among a family's closest style.
+# What it's for: a style-less request for a browser family gets its style nearest Regular (rule 1).
+# How: FontDb::closest_style considers the browser's styles of the family too.
+# Verify: rule 1's.
+# If upstream changes: anchor on the end of closest_style.
+- file: crates/text/src/fontdb{,/db}.rs
+  find: 'best\.map\(\|\(_, style\)\| style\)'
+  replace: |-
+    #[cfg(target_arch = "wasm32")]
+            for (italic, weight, style) in self.web_styles(family) {
+                consider(&mut best, weight, italic, &style);
+            }
+            $&
+
+# Rule 1e/11: the browser's families are installed families.
+# What it's for: a document or the font menu naming one finds it as it does an installed family (rule 1).
+# How: FontDb::is_installed also answers for the browser's families.
+# Verify: rule 2's.
+# If upstream changes: anchor on is_installed.
+- file: crates/text/src/fontdb{,/lookup}.rs
+  find: 'fn is_installed\(&self, family: &str\) -> bool \{'
+  after: |2-
+
+            #[cfg(target_arch = "wasm32")]
+            if self.web_has_family(family) {
+                return true;
+            }
+
+# Rule 1f/11: PostScript names of the browser's faces.
+# What it's for: documents (PDF, EPS, .ai) name fonts by PostScript name; the browser's faces answer to it (rule 1).
+# How: FontDb::canonical's alias lookup and by_postscript_name also read the browser's list.
+# Verify: open a document naming an installed font by PostScript name: it shows in that font.
+# If upstream changes: anchor on canonical_alias and by_postscript_name.
+- file: crates/text/src/fontdb{,/lookup}.rs
+  find: 'fn canonical_alias\(&self, family: &str, style: &str\) -> \(String, String\) \{'
+  after: |2-
+
+            #[cfg(target_arch = "wasm32")]
+            if let Some(answer) = self.web_postscript(family).or_else(|| if style.is_empty() { None } else { self.web_postscript(&format!("{family}{style}")) }) {
+                return answer;
+            }
+- file: crates/text/src/fontdb{,/lookup}.rs
+  find: 'self\.cataloged_postscript\(name\)\.map\(\|f\| \(f\.family, f\.style\)\)'
+  replace: |-
+    {
+            let found = $&;
+            #[cfg(target_arch = "wasm32")]
+            let found = found.or_else(|| self.web_postscript(name));
+            found
+        }
 
 # Rule 2/11: a browser font loads when something first uses it.
 # What it's for: type set in an installed family, a document naming one, and the font menu's samples get the
@@ -292,61 +368,28 @@
 #   the open menu lists the installed families.
 # If upstream changes: anchor on wherever the font menu notices it opened.
 - file: crates/ui-egui/src/font_menu.rs
-  find: 'st\.opened = pass;'
-  after: |2-
-
-            // playground (patches/illustrator.yaml): ask the browser for the installed fonts.
-            #[cfg(target_arch = "wasm32")]
-            vectorcraft_text::FontDb::global().request_web_fonts();
-
-# Rule 7/11: Type › Font asks for the fonts too.
-# What it's for: rule 6 for the Type menu's Font list, whose rows draw their samples here.
-# How: each sample of the open list calls request_web_fonts; the shell asks once, while the click on the menu
-#   still counts, and ignores the rest.
-# Verify: in a fresh profile, Type › Font: the browser asks.
-# If upstream changes: anchor on the Type › Font row's sample; without samples there, on where that list shows.
-- file: crates/ui-egui/src/font_menu.rs
-  find: 'pub\(crate\) fn menu_item_sample\(ui: &Ui, slot: egui::Rect, family: &str\) \{'
+  find: 'fn paint_family_sample\([^)]*\) \{'
   after: |2-
 
         // playground (patches/illustrator.yaml): ask the browser for the installed fonts.
         #[cfg(target_arch = "wasm32")]
         vectorcraft_text::FontDb::global().request_web_fonts();
 
-# Rule 8/11: a font menu sample waits for its font.
-# What it's for: rows of installed families showed their sample in the stand-in (Source Sans 3), cached for
-#   good, so every installed font looked the same.
-# How: on the web, a sample whose family isn't loaded yet draws nothing (rule 2 has started loading it); rule 9
-#   tries those again when fonts arrive.
+# Rule 7/11: a font menu sample waits for its font.
+# What it's for: rows of installed families showed their sample in the stand-in (Source Sans 3), so every
+#   installed font looked the same.
+# How: on the web, a sample whose family isn't loaded yet draws nothing (rule 2 has started loading it); it is
+#   drawn again, in the font, when the font arrives (the picker repaints with the font database's generation).
 # Verify: open the font menu with the fonts allowed: each row's sample shows in its own font a moment later.
-# If upstream changes: anchor on render_sample's face lookup.
+# If upstream changes: anchor on paint_family_sample's lookup of the database's own face.
 - file: crates/ui-egui/src/font_menu.rs
-  find: 'let face: Arc<vectorcraft_text::FontFace> = db\.face\(family, style\)\?;'
+  find: 'let Some\(face\) = loaded\.as_ref\(\) else \{ return \};'
   after: |2-
 
-        // playground (patches/illustrator.yaml): a browser font still loading: its sample comes when it arrives.
-        #[cfg(target_arch = "wasm32")]
-        if !face.family.eq_ignore_ascii_case(family) {
-            return None;
-        }
-
-# Rule 9/11: samples drawn while their font loaded are drawn again when fonts arrive.
-# What it's for: rule 8's empty samples fill in.
-# How: on the web, when the font database's generation changes, the sample cache forgets its empty entries.
-# Verify: rule 8's.
-# If upstream changes: anchor on the start of sample_texture's cache lookup.
-- file: crates/ui-egui/src/font_menu.rs
-  find: 'let mut s = s\.borrow_mut\(\);(?=\s*if let Some\(t\) = s\.ready\.get\(&key\))'
-  after: |2-
-
-            // playground (patches/illustrator.yaml): fonts arrived: samples that had none are drawn again.
+            // playground (patches/illustrator.yaml): a browser font still loading: its sample comes when it arrives.
             #[cfg(target_arch = "wasm32")]
-            {
-                thread_local! { static FONTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
-                let generation = vectorcraft_text::FontDb::global().generation();
-                if FONTS.with(|f| f.replace(generation)) != generation {
-                    s.ready.retain(|_, t| t.is_some());
-                }
+            if !face.family.eq_ignore_ascii_case(family) {
+                return;
             }
 
 # Live editing in Playground sessions (patches/illustrator/live.diff + the playground-live crate, tools.yaml `live_kit`)
@@ -374,7 +417,7 @@
 - live: true
   file: crates/ui-egui/Cargo.toml
   find: '(?![\s\S])'
-  after: "\n[target.'cfg(all(target_arch = \"wasm32\"))'.dependencies]\nplayground-live = { path = \"../../playground-live\", features = [\"egui\"] }\njs-sys = \"0.3\"\nwasm-bindgen = \"0.2\"\n\n[target.'cfg(not(target_arch = \"wasm32\"))'.dev-dependencies]\nplayground-live = { path = \"../../playground-live\", features = [\"egui\"] }\n"
+  after: "\n[target.'cfg(all(target_arch = \"wasm32\"))'.dependencies]\nplayground-live = { path = \"../../playground-live\", features = [\"egui\"] }\njs-sys = \"0.3\"\nwasm-bindgen = \"0.2\"\n\n[target.'cfg(all(not(target_arch = \"wasm32\")))'.dev-dependencies]\nplayground-live = { path = \"../../playground-live\", features = [\"egui\"] }\n"
 # VectorcraftApp::run, which every command goes through: Undo and Redo in the shared document go to the session.
 - live: true
   file: crates/ui-egui/src/{lib,app/commands}.rs
@@ -413,13 +456,9 @@
   after: "\n// Live editing in a Playground session (web only): the others' marks over the canvas.\n#[cfg(any(target_arch = \"wasm32\", test))]\n#[path = \"../live/presence.rs\"]\npub(crate) mod playground_presence;\n"
 - live: true
   file: crates/ui-egui/src/canvas.rs
-  find: '^[ \t]*if\s+app\.ui\.view\.edges\b'
-  before: "    #[cfg(any(target_arch = \"wasm32\", test))] playground_presence::draw(app, painter.ctx(), &painter, &xf);\n"
+  find: '^[ \t]*drops::show\(app, ui, win, kind\);'
+  before: "    #[cfg(any(target_arch = \"wasm32\", test))] if kind == BodyKind::Live { playground_presence::draw(app, ui.ctx(), ui.painter(), &space.view); }\n"
 - live: true
   file: crates/ui-egui/src/canvas{,/home}.rs
-  find: '^[ \t]*recent\(app,\s*ui\);'
-  after: "\n    #[cfg(any(target_arch = \"wasm32\", test))] crate::canvas::playground_presence::home(app, ui);"
-- live: true
-  file: crates/ui-egui/src/{chrome,chrome/tabs}.rs
-  find: '^[ \t]*x\s*\+=\s*w;'
-  before: "        #[cfg(any(target_arch = \"wasm32\", test))] crate::canvas::playground_presence::tab(app, ui, i, r);\n"
+  find: '^[ \t]*if let Some\(\(command, args\)\) = pressed\b'
+  before: "    #[cfg(any(target_arch = \"wasm32\", test))] crate::canvas::playground_presence::home(app, &mut child);\n"

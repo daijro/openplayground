@@ -464,7 +464,6 @@ index 0000000..0043eba
 +            session_id(st.uid).is_some() && (st.undo_group.is_some() || st.doc.mask_edit.is_some() || st.doc.pattern_edit.is_some())
 +        };
 +        presence::quiet()
-+            && !self.picks.is_waiting()
 +            && self.ime_marked.is_none()
 +            && !self.session.active().is_some_and(gesture)
 +            && !self.session.documents().iter().any(editing)
@@ -705,8 +704,8 @@ index 0000000..d8fc711
 +use vectorcraft_geom::{Affine, BezPath, PathEl, Point};
 +use vectorcraft_tools::Overlay;
 +
-+use super::Xf;
-+use super::outline::{node_outline, stroke_path, to_screen_path, too_many_anchors};
++use super::CanvasView;
++use super::outline::{ViewHides, node_outline, too_many_anchors};
 +use crate::VectorcraftApp;
 +
 +/// The most objects, outlines and selected objects a presence carries, or is drawn with.
@@ -757,9 +756,10 @@ index 0000000..d8fc711
 +    }
 +    let (changed, added) = changes(&it.doc, &st.doc);
 +    let symbols = st.doc.symbol_boxes();
++    let hides = ViewHides::of(app);
 +    let outlines = |nodes: &[&Node]| {
 +        let mut bp = BezPath::new();
-+        nodes.iter().for_each(|n| bp.extend(node_outline(n, &symbols)));
++        nodes.iter().for_each(|n| bp.extend(node_outline(n, &symbols, hides)));
 +        rings(&bp, zoom)
 +    };
 +    let width = || added.iter().chain(&changed).next().map_or(1.0, |n| fine(n.appearance.stroke_width()));
@@ -825,6 +825,11 @@ index 0000000..d8fc711
 +        _ => {}
 +    });
 +    out
++}
++
++/// `bp` as polylines of screen points in `xf`'s view.
++fn to_screen_path(bp: &BezPath, xf: &CanvasView) -> Vec<Vec<Pos2>> {
++    rings(bp, xf.zoom).iter().map(|r| r.iter().map(|p| xf.to_screen(*p)).collect()).collect()
 +}
 +
 +/// `rings` as flat `[x0, y0, …]` arrays: each point a pixel (at `zoom`) or more from the one before, at most `left`
@@ -900,14 +905,15 @@ index 0000000..d8fc711
 +/// The others on the document shown here, over the canvas (after the art, before this person's selection and tool
 +/// overlays): their gestures in progress, their selected objects, their pointers with their names. Remote numbers that
 +/// do not resolve or fit are skipped.
-+pub(crate) fn draw(app: &VectorcraftApp, ctx: &egui::Context, painter: &Painter, xf: &Xf) {
++pub(crate) fn draw(app: &VectorcraftApp, ctx: &egui::Context, painter: &Painter, xf: &CanvasView) {
 +    let Some((st, doc)) = crate::playground::shown(app) else { return };
 +    let others: Vec<Presence> = presence::others().into_iter().filter(|o| o.state["doc"].as_u64() == Some(doc)).collect();
 +    if others.is_empty() {
 +        return;
 +    }
 +    let symbols = st.doc.symbol_boxes();
-+    let far = f64::from(xf.rect.width().min(xf.rect.height())) / 4.0;
++    let hides = ViewHides::of(app);
++    let far =f64::from(xf.rect.width().min(xf.rect.height())) / 4.0;
 +    let px = xf.zoom;
 +    for o in &others {
 +        let (color, state) = (presence::color(o), &o.state);
@@ -918,11 +924,11 @@ index 0000000..d8fc711
 +        let nodes: Vec<&Node> = ids.iter().filter_map(|id| st.doc.node(NodeId(*id))).collect();
 +        let size = nodes.iter().filter_map(|n| n.geometric_bounds_with(&symbols)).fold(1.0, |s: f64, b| s.max(b.width()).max(b.height()));
 +        if let Some(m) = m.filter(|_| !nodes.is_empty()).and_then(|m| presence::ease(ctx, &o.id, &format!("move {ids:?}"), m, [size * px, size * px, size * px, size * px, px, px], [far; 6])) {
-+            let boxes = too_many_anchors(nodes.iter().copied());
++            let boxes = too_many_anchors(nodes.iter().copied(), hides);
 +            for n in nodes {
 +                let mut outline = match boxes {
 +                    true => n.geometric_bounds_with(&symbols).map(|b| vectorcraft_geom::shapes::rectangle(b).to_bezpath()).unwrap_or_default(),
-+                    false => node_outline(n, &symbols),
++                    false => node_outline(n, &symbols, hides),
 +                };
 +                outline.apply_affine(Affine::new(m));
 +                ghost(painter, to_screen_path(&outline, xf), color);
@@ -955,13 +961,17 @@ index 0000000..d8fc711
 +    for o in &others {
 +        let ids = o.state["selection"].as_array().into_iter().flatten().take(MAX_ITEMS).filter_map(Value::as_u64);
 +        let nodes: Vec<&Node> = ids.filter_map(|id| st.doc.node(NodeId(id))).collect();
-+        let boxes = too_many_anchors(nodes.iter().copied());
++        let boxes = too_many_anchors(nodes.iter().copied(), hides);
 +        for n in nodes {
 +            let outline = match boxes {
 +                true => n.geometric_bounds_with(&symbols).map(|b| vectorcraft_geom::shapes::rectangle(b).to_bezpath()),
-+                false => Some(node_outline(n, &symbols)),
++                false => Some(node_outline(n, &symbols, hides)),
 +            };
-+            outline.into_iter().for_each(|bp| stroke_path(painter, &bp, xf, Stroke::new(2.0, presence::color(o))));
++            if let Some(bp) = outline {
++                for ring in to_screen_path(&bp, xf).into_iter().filter(|r| r.len() >= 2) {
++                    painter.add(Shape::line(ring, Stroke::new(2.0, presence::color(o))));
++                }
++            }
 +        }
 +    }
 +    // Pointers, with their names.
@@ -1027,6 +1037,7 @@ index 0000000..d8fc711
 +}
 +
 +/// Dots on tab `i` (`rect`) in the colors of the others on its document.
++#[allow(dead_code)]
 +pub(crate) fn tab(app: &VectorcraftApp, ui: &egui::Ui, i: usize, rect: egui::Rect) {
 +    let Some(doc) = app.session.documents().get(i).and_then(|d| crate::playground::session_id(d.uid)) else { return };
 +    let here: Vec<Presence> = presence::others().into_iter().filter(|o| o.state["doc"].as_u64() == Some(doc)).take(8).collect();
@@ -1042,16 +1053,12 @@ index 0000000..d8fc711
 +    if closed.is_empty() {
 +        return;
 +    }
-+    let t = crate::theme::Tokens::get(ui.ctx());
 +    ui.add_space(28.0);
-+    ui.label(egui::RichText::new("In this session").font(crate::theme::semibold(14.0)).color(t.text));
++    ui.label(egui::RichText::new("In this session").font(crate::theme::semibold(14.0)));
 +    ui.add_space(8.0);
 +    for (id, name) in closed {
-+        ui.horizontal(|ui| {
-+            crate::icons::icon(ui, "globe", 16.0, t.icon);
-+            if ui.add(egui::Button::new(egui::RichText::new(&name).color(t.accent).size(13.0)).frame(false)).clicked() {
-+                crate::playground::reopen(app, id);
-+            }
-+        });
++        if ui.link(egui::RichText::new(&name).size(13.0)).clicked() {
++            crate::playground::reopen(app, id);
++        }
 +    }
 +}
