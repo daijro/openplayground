@@ -725,6 +725,9 @@ index 0000000..1111111
 +            pub fn modified(&self) -> io::Result<web_time::SystemTime> {
 +                Ok(self.0.map_or(web_time::SystemTime::UNIX_EPOCH, |(_, t)| t))
 +            }
++            pub fn created(&self) -> io::Result<web_time::SystemTime> {
++                self.modified()
++            }
 +        }
 +
 +        pub fn metadata<P: AsRef<Path>>(p: P) -> io::Result<Metadata> {
