@@ -90,11 +90,3 @@
 - file: apps/tracedraw/src/app.rs
   find: '\bpub\s+fn\s+show_web_notice\s*\(\s*&mut\s+self\s*\)\s*\{'
   after: "\n        // Playground: files are in its Files, not uploads and downloads (patches/coreldraw.yaml).\n        #[cfg(target_arch = \"wasm32\")]\n        return;"
-
-# Rule 12: upstream's head gates tracecut_send::start_with to non-wasm builds and has no wasm stub for it (it has one for
-# start and start_gcode), but tracecut_cut.rs calls it unconditionally: "cannot find function `start_with` in module
-# `crate::tracecut_send`". Adds the same "sending unavailable" stub after the wasm `start` stub. Verify: `cargo check
-# --target wasm32-unknown-unknown` passes. Delete once upstream has a wasm stub (a duplicate would not compile).
-- file: apps/tracedraw/src/tracecut_send.rs
-  find: '(?<=#\[cfg\(any\(target_arch = "wasm32", target_os = "android"\)\)\]\npub\s+fn\s+start\s*\(_dest[^\n]*\n(?:[^\n]*\n){3}\})'
-  after: "\n\n/// Where sending is not possible: say so (patches/coreldraw.yaml).\n#[cfg(any(target_arch = \"wasm32\", target_os = \"android\"))]\npub fn start_with(\n    _dest: Destination,\n    _target: String,\n    _bytes: Vec<u8>,\n    _setup: PortSetup,\n    _ctx: Option<egui::Context>,\n) {\n    if let Ok(mut f) = FINISHED.lock() {\n        f.push(crate::i18n::tr(\"tracecut.send_unavailable\"));\n    }\n}"
