@@ -33,7 +33,7 @@ new file mode 100644
 +use std::cell::RefCell;
 +use std::sync::Arc;
 +
-+use craft::platform::open::{DropTarget, DroppedFile, IntakeSender};
++use craft::platform::open::{DroppedFile, IntakeSender};
 +use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
 +use wordcraft_ui_egui::{Services, WordApp};
 +
@@ -140,7 +140,7 @@ new file mode 100644
 +    let file = DroppedFile { path: None, name, bytes: Some(Arc::from(bytes)) };
 +    INTAKE.with(|i| {
 +        if let Some(intake) = i.borrow().as_ref() {
-+            intake.dropped(vec![file], DropTarget::Elsewhere);
++            intake.dropped(vec![file]);
 +        }
 +    });
 +}

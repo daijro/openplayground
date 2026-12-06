@@ -2,18 +2,19 @@ diff --git a/crates/ui-egui/src/objects/live.rs b/crates/ui-egui/src/objects/liv
 new file mode 100644
 --- /dev/null
 +++ b/crates/ui-egui/src/objects/live.rs
-@@ -0,0 +1,12 @@
-+//! Live editing in a Playground session (patches/word.yaml): a picture, shape or text box being moved, resized or turned
-+//! by its frame, for the others to see before it is dropped. A child of `objects` to read its drag.
+@@ -0,0 +1,13 @@
++//! Live editing in a Playground session (patches/word.yaml): a picture, shape or text box being moved by the page tool,
++//! for the others to see before it is dropped. A child of `objects` to read its gesture. (Its frame's handles, which
++//! resize and turn it, belong to the framework's TransformBox and aren't read here.)
 +
 +use crate::WordApp;
 +
 +/// The dragged object's frame where the drag would put it: its page, `[x, y, w, h]` (page points, unturned) and its angle
-+/// (degrees clockwise); `None` until it moves, and for a connector's end.
++/// (degrees clockwise, 0 here); `None` until it moves.
 +pub fn ghost(app: &WordApp) -> Option<(usize, [f32; 4], f32)> {
-+    let d = app.canvas.obj_drag.as_ref().filter(|d| d.drag.moved && d.end.is_none())?;
-+    let r = d.drag.rect;
-+    Some((d.drag.to_page, [r.x, r.y, r.w, r.h], d.drag.deg))
++    let g = app.canvas.object_gesture().filter(|g| g.moved && g.object.is_some())?;
++    let r = g.rect;
++    Some((g.to_page, [r.x, r.y, r.w, r.h], 0.0))
 +}
 diff --git a/crates/ui-egui/src/table_resize/live.rs b/crates/ui-egui/src/table_resize/live.rs
 new file mode 100644
@@ -31,7 +32,7 @@ new file mode 100644
 +/// (page points), or with `true` the table's new outline (the handle); `None` until it moves. `ctx` gives the keys held.
 +pub fn border(app: &WordApp, ctx: &egui::Context) -> Option<(usize, [f32; 4], bool)> {
 +    let d = app.canvas.table_resize.as_ref().filter(|d| (d.to.0 - d.from.0).abs() >= 0.5 || (d.to.1 - d.from.1).abs() >= 0.5)?;
-+    let (tg, plan) = (&d.target, d.plan(ctx));
++    let (tg, plan) = (&d.target, d.plan(super::mods_now(ctx)));
 +    let line = match tg.edge {
 +        Edge::Column(_) => {
 +            // Down the rows it moves in (the selected cells'), else the whole table.
