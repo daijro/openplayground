@@ -21,6 +21,13 @@
 # Rules 1–3: the playground-live crate re-exported by cadcraft-doc as `playground_live`, and the ids module (wasm, and
 #   debug builds for the native tests); the crate as a dependency of cadcraft-doc, and of cadcraft-ui-egui with `egui`
 #   (the presence look it draws the others with).
+# Compat rule (not live): craft-web-host's Message::Open `name` is a String in older pins and an Option<String> in newer
+#   ones (None = no name; receive_open maps "document" to the default name). Convert either to the &str receive_open
+#   takes. How: at the receive_open call in Bridge::listen. Verify: node scripts/build.mjs check autocad head|release.
+#   If upstream settles on one type or changes receive_open, delete this rule.
+- file: apps/cadcraft-web/src/host.rs
+  find: 'receive_open\(\s*&name\s*,'
+  replace: 'receive_open(&Option::<String>::from(name).unwrap_or_else(|| "document".to_string()),'
 - live: true
   file: crates/doc/src/lib.rs
   find: '(?![\s\S])'
