@@ -1,7 +1,7 @@
 {
   "photoshop": "v0.24.3+d4242fae",
   "photoshop@head": "head-ebdb169+d4242fae",
-  "illustrator": "v0.25.3+2527b851",
+  "illustrator": "v0.25.3+5dc8a7de",
   "illustrator@head": "head-04032b6+1a7946db",
   "coreldraw@head": "head-f3b1998+96a65fa3",
   "indesign": "v0.22.0+3399d9cb",
@@ -42,7 +42,7 @@
   "autocad": "v0.21.0+88d9b13a",
   "autocad@head": "head-9b787da+88d9b13a",
   "fusion-360": "v0.57.0+cda8e06a",
-  "fusion-360@head": "head-3ce7921+cda8e06a",
+  "fusion-360@head": "head-fe2ae19+cda8e06a",
   "substance-painter@head": "head-71e49fd+99b51f63",
   "texturecraft": "v0.7.1+612d59eb",
   "texturecraft@head": "head-860d64b+612d59eb",
