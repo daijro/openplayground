@@ -26,7 +26,7 @@
 #   takes. How: at the receive_open call in Bridge::listen. Verify: node scripts/build.mjs check autocad head|release.
 #   If upstream settles on one type or changes receive_open, delete this rule.
 - file: apps/cadcraft-web/src/host.rs
-  find: 'receive_open\(\s*&name\s*,'
+  find: 'receive_open\(\s*(?:&name|name\.as_deref\(\)\.unwrap_or\("document"\))\s*,'
   replace: 'receive_open(&Option::<String>::from(name).unwrap_or_else(|| "document".to_string()),'
 - live: true
   file: crates/doc/src/lib.rs
