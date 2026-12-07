@@ -1,0 +1,1064 @@
+diff --git a/apps/vectorcraft-web/src/web/playground.rs b/apps/vectorcraft-web/src/web/playground.rs
+new file mode 100644
+index 0000000..a3f451a
+--- /dev/null
++++ b/apps/vectorcraft-web/src/web/playground.rs
+@@ -0,0 +1,71 @@
++//! Live editing in a Playground session: the shell around [`WebShell`] that offers the app to the page and ends each
++//! frame with the session's frame hook. A child of `web`, so it reaches the runner the page keeps (`Host`).
++
++use std::cell::{Cell, RefCell};
++
++use super::WebShell;
++
++thread_local! {
++    /// The page's runner, kept across graphics restarts (the same one starts again).
++    static RUNNER: RefCell<Option<eframe::WebRunner>> = const { RefCell::new(None) };
++    /// The running app's context, to wake for a remote change.
++    static CONTEXT: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
++    static ATTACHED: Cell<bool> = const { Cell::new(false) };
++}
++
++/// The app eframe runs: `shell`, offered to the page for live editing (once: a graphics restart wraps the moved app
++/// again on the same runner).
++pub(super) fn wrap(shell: WebShell) -> Box<dyn eframe::App> {
++    RUNNER.set(Some(shell.host.runner.clone()));
++    if !ATTACHED.replace(true) {
++        let with_app = |f: &mut dyn FnMut(&mut vectorcraft_ui_egui::VectorcraftApp)| {
++            let runner = RUNNER.with_borrow(Clone::clone);
++            runner.and_then(|r| r.app_mut::<Live>().and_then(|mut live| live.0.app.as_mut().map(|app| f(app)))).is_some()
++        };
++        let repaint = || CONTEXT.with_borrow(|ctx| ctx.iter().for_each(egui::Context::request_repaint));
++        if let Err(e) = vectorcraft_ui_egui::playground::attach(with_app, repaint) {
++            log::error!("vectorcraft-web: no live editing: {e:?}");
++        }
++    }
++    Box::new(Live(shell))
++}
++
++struct Live(WebShell);
++
++impl eframe::App for Live {
++    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
++        CONTEXT.set(Some(ctx.clone()));
++        self.0.logic(ctx, frame);
++    }
++
++    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
++        self.0.ui(ui, frame);
++        if let Some(app) = &mut self.0.app {
++            vectorcraft_ui_egui::playground::frame(app, ui);
++        }
++    }
++
++    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
++        Some(self)
++    }
++
++    fn save(&mut self, storage: &mut dyn eframe::Storage) {
++        self.0.save(storage);
++    }
++
++    fn auto_save_interval(&self) -> std::time::Duration {
++        self.0.auto_save_interval()
++    }
++
++    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
++        self.0.clear_color(visuals)
++    }
++
++    fn persist_egui_memory(&self) -> bool {
++        self.0.persist_egui_memory()
++    }
++
++    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
++        self.0.raw_input_hook(ctx, raw_input);
++    }
++}
+diff --git a/crates/doc/src/playground_ids.rs b/crates/doc/src/playground_ids.rs
+new file mode 100644
+index 0000000..e82d167
+--- /dev/null
++++ b/crates/doc/src/playground_ids.rs
+@@ -0,0 +1,18 @@
++//! Live editing in a Playground session (web only): new ids nobody else in the session picks, so that people adding
++//! objects to one document at once give them different ids.
++
++use crate::{Document, NodeId};
++
++/// Upstream's limit on the id counter (its `MAX_NEXT_ID`, whose home has moved between releases).
++const MAX_NEXT_ID: u64 = 1 << 62;
++
++/// Where [`Document::alloc_id`] takes ids from once set (`playground_live::fresh_id`, from the counter).
++pub static FRESH_ID: std::sync::OnceLock<fn(&mut u64) -> u64> = std::sync::OnceLock::new();
++
++impl Document {
++    /// [`Document::alloc_id`]'s id while live editing is offered: none otherwise (the counter as upstream).
++    pub(crate) fn playground_alloc_id(&mut self) -> Option<NodeId> {
++        let fresh = FRESH_ID.get().filter(|_| self.next_id < MAX_NEXT_ID)?;
++        let id = fresh(&mut self.next_id);
++        // The counter stays above every id, as without it ("from the counter on" is new).
++        self.next_id = self.next_id.max(id.saturating_add(1));
++        Some(NodeId(id))
++    }
++}
+diff --git a/crates/ui-egui/live/playground.rs b/crates/ui-egui/live/playground.rs
+new file mode 100644
+index 0000000..0043eba
+--- /dev/null
++++ b/crates/ui-egui/live/playground.rs
+@@ -0,0 +1,562 @@
++//! Live editing in a Playground session (web only): [`playground_live`] is what the page drives.
++//!
++//! The shared document is the set of documents open in the session, `{ "documents": [{ "id", "name", … }] }`: each one
++//! as its JSON with its images' bytes and without what is this person's (the id counter, the view and Layers rows
++//! written at save, the export and print settings), under an id of its own in the session and its title. The owner
++//! shares the documents open when the session starts; one anyone opens or creates while connected joins them, and opens
++//! for the others as a tab they are not switched to (someone joining is switched to the session's first). Closing a tab
++//! hides that document here only: changes to it are kept, and Home lists it to open again. A remote change installs at
++//! a quiet frame and keeps this person's selection, tools and views, with no native undo step. New ids come from
++//! `playground_live::fresh_id` while connected, so additions at once don't collide.
++//!
++//! Presence: on one of the session's documents, which one (`doc`, its id in the session), the active artboard (its id),
++//! the pointer (document points), the selected objects (ids) and the gesture in progress; the canvas draws the others
++//! on the same document, and the tabs show dots for the others on theirs (`canvas::playground_presence`).
++//!
++//! Typing goes to the others as it is typed: the Type tool's typing (one interaction while the caret stays) counts as
++//! quiet, and a remote change keeps it first, as Undo does; the next key goes on in a new step.
++//!
++//! The session and the presence look are the playground-live crate's (patches/live/kit); this module maps VectorCraft's
++//! documents to them.
++
++use std::cell::{Cell, RefCell};
++use std::collections::{BTreeMap, HashSet};
++use std::hash::{Hash, Hasher};
++use std::sync::Arc;
++
++use serde_json::{Value, json};
++use vectorcraft_doc::{Document, ImageBlob};
++use vectorcraft_engine::{DocState, Session};
++
++use crate::VectorcraftApp;
++use crate::canvas::playground_presence::{MAX_POINTS, fine, gestures};
++use playground_live::{Live, Presence, presence};
++
++/// Document fields that are this person's, or written at save only: not shared.
++const LOCAL: [&str; 5] = ["next_id", "last_view", "layers_open", "export_settings", "print_setup"];
++
++/// Image bytes by key, and whether they are a linked image's preview.
++type Images = BTreeMap<String, (Vec<u8>, bool)>;
++
++/// One of the session's documents.
++struct Entry {
++    /// Its id in the session.
++    id: u64,
++    /// The open document showing it here ([`DocState::uid`]); none once closed here.
++    uid: Option<u64>,
++    /// It as last seen here (as last received, while closed here).
++    doc: Arc<Document>,
++    /// `doc` (by address) and the digest of its shared form, as last reported: the same one adopted installs nothing.
++    reported: Option<(usize, u64)>,
++}
++
++thread_local! {
++    /// The session's documents, from its first look at this person's.
++    static DOCS: RefCell<Option<Vec<Entry>>> = const { RefCell::new(None) };
++    /// The newest [`DocState::uid`] open here when the session's documents were last brought up to date: a document
++    /// opened after that joins them.
++    static OPENED: Cell<u64> = const { Cell::new(0) };
++    /// A change from the session was installed (the first switches someone joining to the session's documents).
++    static JOINED: Cell<bool> = const { Cell::new(false) };
++    /// The next of the session's document ids, natively (tests).
++    #[cfg(not(target_arch = "wasm32"))]
++    static NEXT: Cell<u64> = const { Cell::new(1) };
++}
++
++/// The end of each frame: the presence look's (name tags in VectorCraft's semibold), then applies the remote changes
++/// waiting and reports this person's, once quiet.
++pub fn frame(app: &mut VectorcraftApp, ui: &egui::Ui) {
++    presence::set_font(crate::theme::semibold(12.0));
++    presence::end_frame(ui.ctx());
++    crate::canvas::playground_presence::frame(app);
++    playground_live::frame(app);
++}
++
++/// Offers live editing to the page: `with_app` runs a closure on the running app (false: none), `repaint` asks for a
++/// frame.
++#[cfg(target_arch = "wasm32")]
++pub fn attach(
++    with_app: impl Fn(&mut dyn FnMut(&mut VectorcraftApp)) -> bool + 'static,
++    repaint: impl Fn() + 'static,
++) -> Result<(), wasm_bindgen::JsValue> {
++    let _ = vectorcraft_doc::playground_ids::FRESH_ID.set(playground_live::fresh_id);
++    playground_live::web::attach::<VectorcraftApp>(concat!("illustrator:1:", env!("CARGO_PKG_VERSION")), with_app, repaint)
++}
++
++/// [`VectorcraftApp::run`]'s first step: Undo and Redo go to the session, unless the active document is this person's
++/// own (not one of the session's).
++pub fn run(app: &VectorcraftApp, id: &str) -> Option<Result<Value, String>> {
++    let redo = match id {
++        "edit.undo" => false,
++        "edit.redo" => true,
++        _ => return None,
++    };
++    let own = app.session.active().is_some_and(|d| DOCS.with_borrow(Option::is_some) && session_id(d.uid).is_none());
++    (!own && playground_live::undo(redo)).then_some(Ok(Value::Null))
++}
++
++/// The session's id of open document `uid`, when it is one of the session's documents.
++pub(crate) fn session_id(uid: u64) -> Option<u64> {
++    DOCS.with_borrow(|docs| docs.iter().flatten().find(|e| e.uid == Some(uid)).map(|e| e.id))
++}
++
++/// The session's document on the canvas here, and its id in the session.
++pub(crate) fn shown(app: &VectorcraftApp) -> Option<(&DocState, u64)> {
++    let st = app.session.active().filter(|_| !crate::menus::home_showing(app))?;
++    Some((st, session_id(st.uid)?))
++}
++
++/// The session's documents closed here: (id, title), for Home.
++pub(crate) fn closed() -> Vec<(u64, String)> {
++    DOCS.with_borrow(|docs| docs.iter().flatten().filter(|e| e.uid.is_none()).map(|e| (e.id, e.doc.title.clone())).collect())
++}
++
++/// Opens the session's document `id` again (closed here), and shows it.
++pub(crate) fn reopen(app: &mut VectorcraftApp, id: u64) {
++    let Some(doc) = DOCS.with_borrow(|docs| docs.iter().flatten().find(|e| e.id == id && e.uid.is_none()).map(|e| e.doc.clone())) else {
++        return;
++    };
++    let i = app.session.add_document(Arc::unwrap_or_clone(doc), None);
++    let st = &app.session.documents()[i];
++    DOCS.with_borrow_mut(|docs| {
++        if let Some(e) = docs.iter_mut().flatten().find(|e| e.id == id) {
++            (e.uid, e.doc) = (Some(st.uid), st.doc.clone());
++        }
++    });
++    app.ui.home = None;
++    app.sync_views();
++}
++
++/// The session's documents brought up to date with the ones open here: at the session's first look all of them (the
++/// owner's; someone joining has theirs replaced by the session's), then each one opened since. A closed one keeps its
++/// last state.
++fn sync(app: &VectorcraftApp) {
++    let open = app.session.documents();
++    DOCS.with_borrow_mut(|docs| {
++        let all = docs.is_none();
++        let docs = docs.get_or_insert_with(Vec::new);
++        for e in docs.iter_mut() {
++            e.uid = e.uid.filter(|uid| open.iter().any(|d| d.uid == *uid));
++        }
++        for st in open {
++            match docs.iter_mut().find(|e| e.uid == Some(st.uid)) {
++                Some(e) => e.doc = st.doc.clone(),
++                None if all || st.uid > OPENED.get() => {
++                    docs.push(Entry { id: new_id(), uid: Some(st.uid), doc: st.doc.clone(), reported: None });
++                }
++                None => {}
++            }
++        }
++    });
++    OPENED.set(open.iter().map(|d| d.uid).fold(OPENED.get(), u64::max));
++}
++
++/// A new id for one of the session's documents: 2^52 and 52 random bits in the browser (a page looks at its documents
++/// before it connects, so a count would repeat another person's), counted natively.
++fn new_id() -> u64 {
++    #[cfg(target_arch = "wasm32")]
++    let id = (1 << 52) | (js_sys::Math::random() * (1u64 << 52) as f64) as u64;
++    #[cfg(not(target_arch = "wasm32"))]
++    let id = NEXT.with(|n| n.replace(n.get() + 1));
++    id
++}
++
++/// Document `doc` as the session shares it, as its document `id`.
++fn project(doc: &Document, id: u64) -> Value {
++    let doc = doc.without_edit_modes();
++    let mut v = serde_json::to_value(&*doc).unwrap_or_default();
++    if let Some(o) = v.as_object_mut() {
++        for k in LOCAL {
++            o.remove(k);
++        }
++        if let Some(Value::Object(images)) = o.get_mut("images") {
++            for (k, blob) in &doc.images {
++                if let Some(Value::Object(image)) = images.get_mut(k) {
++                    image.insert("data".into(), vectorcraft_format::base64_encode(&blob.bytes).into());
++                    if blob.is_proxy() {
++                        image.insert("proxy".into(), true.into());
++                    }
++                }
++            }
++        }
++        o.insert("id".into(), id.into());
++        o.insert("name".into(), doc.title.clone().into());
++    }
++    v
++}
++
++/// The digest of a shared document.
++fn digest(v: &Value) -> u64 {
++    let mut hasher = std::collections::hash_map::DefaultHasher::new();
++    playground_live::canonical(v).hash(&mut hasher);
++    hasher.finish()
++}
++
++/// The session's documents in a shared value: (id, document).
++fn documents(v: &Value) -> Result<Vec<(u64, Value)>, String> {
++    let list = v["documents"].as_array().ok_or("The shared document is not a set of VectorCraft documents")?;
++    list.iter().map(|d| Ok((d["id"].as_u64().ok_or("A shared document has no id")?, d.clone()))).collect()
++}
++
++/// One of the session's documents as a [`Document`] whose id counter is `next_id`, and its images' bytes (which the
++/// document keeps outside its JSON).
++fn decode(mut document: Value, next_id: u64) -> Result<(Document, Images), String> {
++    let o = document.as_object_mut().ok_or("The shared document is not a VectorCraft document")?;
++    // Its id and name in the session are not the document's (it would keep keys it does not know).
++    o.remove("id");
++    o.remove("name");
++    let mut bytes = Images::new();
++    if let Some(Value::Object(images)) = o.get_mut("images") {
++        for (k, image) in images.iter_mut() {
++            let data = image.as_object_mut().and_then(|i| i.remove("data"));
++            let data = data.as_ref().and_then(Value::as_str).and_then(vectorcraft_format::base64_decode);
++            let proxy = image.get("proxy") == Some(&Value::Bool(true));
++            bytes.insert(k.clone(), (data.ok_or_else(|| format!("Invalid image data for `{k}`"))?, proxy));
++        }
++    }
++    o.insert("next_id".into(), next_id.into());
++    let doc = serde_json::from_value(document).map_err(|e| format!("Invalid shared document: {e}"))?;
++    Ok((doc, bytes))
++}
++
++/// One of the session's documents, `value`, as the next state of `current` (none: new here): this person's settings
++/// kept, and the images that did not change kept as they were.
++fn install(value: Value, current: Option<&Document>) -> Result<Document, String> {
++    let (mut doc, mut bytes) = decode(value, current.map_or(1, Document::peek_next_id))?;
++    for (k, blob) in &mut doc.images {
++        let Some((data, proxy)) = bytes.remove(k) else { continue };
++        *blob = match current.and_then(|d| d.images.get(k)) {
++            // The same image stays the same blob (its decoded pixels are kept).
++            Some(old) if old.mime == blob.mime && *old.bytes == data => old.clone(),
++            _ => {
++                let mut new = ImageBlob::new(blob.mime.clone(), data);
++                new.proxy = proxy.then(|| new.bytes.clone());
++                new
++            }
++        };
++    }
++    if let Some(d) = current {
++        (doc.last_view, doc.layers_open) = (d.last_view.clone(), d.layers_open.clone());
++        (doc.export_settings, doc.print_setup) = (d.export_settings.clone(), d.print_setup.clone());
++        // Puppet Warp's pins (the tool's working state).
++        doc.puppet.clone_from(&d.puppet);
++    }
++    doc.fix_next_id();
++    doc.limit_depth();
++    Session::refresh_text_bounds(&mut doc);
++    Ok(doc)
++}
++
++impl Live for VectorcraftApp {
++    /// A merged set installs: documents with ids of their own, each reading as a document with no object in two places
++    /// (moved into different groups by both sides).
++    fn live_check(document: &Value) -> Result<(), String> {
++        let mut ids = HashSet::new();
++        for (id, d) in documents(document)? {
++            if !ids.insert(id) {
++                return Err("Conflict: two documents with one id".into());
++            }
++            let (doc, _) = decode(d, 1)?;
++            let (mut objects, mut unique) = (HashSet::new(), true);
++            doc.walk(|n| unique &= objects.insert(n.id));
++            if !unique {
++                return Err("Conflict: an object would be in two places".into());
++            }
++        }
++        Ok(())
++    }
++
++    fn live_document(&self) -> Value {
++        sync(self);
++        DOCS.with_borrow_mut(|docs| {
++            let documents: Vec<Value> = (docs.iter_mut().flatten())
++                .map(|e| {
++                    let v = project(&e.doc, e.id);
++                    e.reported = Some((Arc::as_ptr(&e.doc) as usize, digest(&v)));
++                    v
++                })
++                .collect();
++            json!({ "documents": documents })
++        })
++    }
++
++    fn live_adopt(&mut self, document: Value) -> Result<(), String> {
++        // Typing in progress is kept first: its preview would start again from the document before this one.
++        if self.session.active().is_some_and(|st| st.interaction.is_some()) {
++            self.session.commit_interaction().map_err(|e| e.to_string())?;
++            self.session.set_tool_option("endTyping", &Value::Bool(true));
++        }
++        let given = if document.is_null() { Vec::new() } else { documents(&document)? };
++        sync(self);
++        // Each document's next state (none: the same as reported), read before anything changes.
++        let next: Vec<(u64, Option<Document>)> = DOCS.with_borrow(|docs| {
++            let entry = |id: u64| docs.iter().flatten().find(|e| e.id == id);
++            let next = |(id, value): (u64, Value)| {
++                let old = entry(id);
++                let same = old.is_some_and(|e| e.reported == Some((Arc::as_ptr(&e.doc) as usize, digest(&value))));
++                Ok((id, if same { None } else { Some(install(value, old.map(|e| &*e.doc))?) }))
++            };
++            given.into_iter().map(next).collect::<Result<_, String>>()
++        })?;
++        let mut docs = DOCS.take().unwrap_or_default();
++        // Someone joining (none of their documents in the session's) is shown the session's.
++        let joining = !JOINED.replace(true) && !next.is_empty() && docs.iter().all(|e| next.iter().all(|(id, _)| *id != e.id));
++        let (active, home) = (self.session.active_index(), crate::menus::home_showing(self));
++        let (mut kept, mut first) = (Vec::new(), None);
++        for (id, doc) in next {
++            let mut entry = docs.iter().position(|e| e.id == id).map(|i| docs.swap_remove(i));
++            if let Some(doc) = doc.map(Arc::new) {
++                match &mut entry {
++                    Some(e) => {
++                        if let Some(st) = e.uid.and_then(|uid| self.session.document_mut(uid)) {
++                            st.doc = doc.clone();
++                            st.selection.prune(&st.doc);
++                            st.revision += 1;
++                        }
++                        (e.doc, e.reported) = (doc, None);
++                    }
++                    // New here: it opens as a tab.
++                    None => {
++                        let i = self.session.add_document(Arc::unwrap_or_clone(doc), None);
++                        let st = &self.session.documents()[i];
++                        first.get_or_insert(i);
++                        entry = Some(Entry { id, uid: Some(st.uid), doc: st.doc.clone(), reported: None });
++                    }
++                }
++            }
++            kept.extend(entry);
++        }
++        // A document no longer in the session (its opening undone) stays open here as this person's own.
++        DOCS.set(Some(kept));
++        OPENED.set(self.session.documents().iter().map(|d| d.uid).fold(OPENED.get(), u64::max));
++        if let Some(i) = first {
++            if joining {
++                self.session.set_active(i);
++                self.ui.home = None;
++            } else {
++                // Another person's document opens behind this person's.
++                if let Some(a) = active {
++                    self.session.set_active(a);
++                }
++                if home {
++                    self.ui.home = Some(crate::menus::home_key(self));
++                }
++            }
++            self.sync_views();
++        }
++        Ok(())
++    }
++
++    fn live_quiet(&self) -> bool {
++        // Typing is quiet between keys (IME composition aside): it reaches the others as it is typed.
++        let gesture = |st: &DocState| st.interaction.as_ref().is_some_and(|it| it.label != "Typing");
++        let editing = |st: &DocState| {
++            session_id(st.uid).is_some() && (st.undo_group.is_some() || st.doc.mask_edit.is_some() || st.doc.pattern_edit.is_some())
++        };
++        presence::quiet()
++            && self.ime_marked.is_none()
++            && !self.session.active().is_some_and(gesture)
++            && !self.session.documents().iter().any(editing)
++    }
++
++    fn live_generation(&self) -> Option<u64> {
++        sync(self);
++        let mut hasher = std::collections::hash_map::DefaultHasher::new();
++        DOCS.with_borrow(|docs| docs.iter().flatten().for_each(|e| (e.id, Arc::as_ptr(&e.doc) as usize).hash(&mut hasher)));
++        Some(hasher.finish())
++    }
++
++    fn live_presence(&self) -> Value {
++        let Some((st, doc)) = shown(self) else { return Value::Null };
++        let artboard = st.doc.artboards.get(crate::panels::artboards::selected(self, st.doc.artboards.len())).map(|a| a.id);
++        let selection: Vec<u64> = st.selection.objects.iter().take(50).map(|id| id.0).collect();
++        let mut presence = json!({ "doc": doc, "artboard": artboard, "selection": selection });
++        if let Some(p) = self.hover_doc.filter(|p| p.x.is_finite() && p.y.is_finite()) {
++            presence["pointer"] = json!([fine(p.x), fine(p.y)]);
++        }
++        // The gesture in progress, with fewer outline points while the whole is over what the shell sends (4 KiB).
++        let with = |points| {
++            let mut p = presence.clone();
++            gestures(self, st, points, &mut p);
++            p
++        };
++        [MAX_POINTS, MAX_POINTS / 3, 0].into_iter().map(with).find(|p| p.to_string().len() <= 4000).unwrap_or(presence)
++    }
++
++    fn live_show_presence(&mut self, others: Vec<Presence>) {
++        presence::show(others);
++    }
++
++    fn live_disconnected(&mut self) {
++        // Native Undo starts again from here: its steps are from before the others' changes.
++        for uid in DOCS.take().into_iter().flatten().filter_map(|e| e.uid) {
++            if let Some(st) = self.session.document_mut(uid) {
++                st.history.undo.clear();
++                st.history.redo.clear();
++            }
++        }
++        JOINED.set(false);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use serde_json::json;
++
++    use super::*;
++    use playground_live::{activity, canonical, connect, disconnect, queue};
++
++    fn app_with_rect() -> VectorcraftApp {
++        let mut app = VectorcraftApp::new(Session::new(), crate::Services::default());
++        app.run("file.new", json!({})).unwrap();
++        app.run("shape.rectangle", json!({"x": 10, "y": 10, "width": 50, "height": 40})).unwrap();
++        app.session
++            .edit("Image", |d, _| {
++                d.images.insert("pic".into(), ImageBlob::png(vec![1, 2, 3]));
++                Ok(())
++            })
++            .unwrap();
++        app
++    }
++
++    #[test]
++    fn the_shared_document_leaves_views_out_and_adopting_one_keeps_them_without_an_undo_step() {
++        let mut app = app_with_rect();
++        let shared = app.live_document();
++        let title = app.session.active().unwrap().doc.title.clone();
++        let doc = &shared["documents"][0];
++        assert!(doc.get("next_id").is_none() && doc["images"]["pic"]["data"] == "AQID" && doc["name"] == title.as_str());
++        // Views, selection and Layers rows are this person's.
++        app.run("select.all", json!({})).unwrap();
++        let st = app.session.active_mut().unwrap();
++        st.transparency_grid = true;
++        Arc::make_mut(&mut st.doc).export_settings.insert("scale".into(), json!(2));
++        assert_eq!(canonical(&app.live_document()), canonical(&shared), "views don't change the shared document");
++
++        // A remote change: the rectangle renamed and a new layer.
++        let mut remote = shared.clone();
++        let doc = &mut remote["documents"][0];
++        doc["layers"][0]["kind"]["children"][0]["name"] = json!("Box");
++        let mut layer = doc["layers"][0].clone();
++        layer["id"] = json!(1u64 << 52);
++        layer["kind"]["children"] = json!([]);
++        doc["layers"].as_array_mut().unwrap().push(layer);
++        let (undo_steps, selected) = {
++            let st = app.session.active().unwrap();
++            (st.history.undo.len(), st.selection.clone())
++        };
++        app.live_adopt(remote.clone()).unwrap();
++        assert_eq!(canonical(&app.live_document()), canonical(&remote));
++        let st = app.session.active().unwrap();
++        assert_eq!(st.history.undo.len(), undo_steps, "no native undo step");
++        assert_eq!(st.selection, selected, "the selection stays");
++        assert!(st.transparency_grid && st.doc.export_settings.contains_key("scale"), "views and settings stay");
++        assert_eq!(*st.doc.images["pic"].bytes, [1, 2, 3]);
++        assert!(st.doc.peek_next_id() > 1 << 52, "new ids come after the remote ones");
++    }
++
++    #[test]
++    fn documents_opened_join_the_session_as_tabs_behind_and_closing_one_is_personal() {
++        // Someone joining has their own document left out, and is shown the session's.
++        let session = app_with_rect().live_document();
++        DOCS.set(None);
++        let mut joiner = app_with_rect();
++        joiner.live_document();
++        joiner.live_adopt(session.clone()).unwrap();
++        assert_eq!(joiner.session.documents().len(), 2);
++        assert_eq!(session_id(joiner.session.active().unwrap().uid), session["documents"][0]["id"].as_u64());
++        assert_eq!(canonical(&joiner.live_document()), canonical(&session), "their own document stays out");
++
++        // A document opened joins the session.
++        joiner.run("file.new", json!({})).unwrap();
++        let mut remote = joiner.live_document();
++        assert_eq!(remote["documents"].as_array().unwrap().len(), 2);
++        // Someone else's opens here behind the active one.
++        let mut theirs = remote["documents"][0].clone();
++        (theirs["id"], theirs["title"], theirs["name"]) = (json!(7), json!("Theirs"), json!("Theirs"));
++        remote["documents"].as_array_mut().unwrap().push(theirs);
++        let active = joiner.session.active().unwrap().uid;
++        joiner.live_adopt(remote.clone()).unwrap();
++        assert_eq!(joiner.session.documents().len(), 4);
++        assert_eq!(joiner.session.active().unwrap().uid, active, "no switch to it");
++        assert_eq!(canonical(&joiner.live_document()), canonical(&remote));
++        // Closing it hides it here only: a change to it is kept, and doesn't open it again.
++        joiner.session.close_document(3);
++        assert_eq!(canonical(&joiner.live_document()), canonical(&remote));
++        (remote["documents"][2]["title"], remote["documents"][2]["name"]) = (json!("Renamed"), json!("Renamed"));
++        joiner.live_adopt(remote.clone()).unwrap();
++        assert_eq!(joiner.session.documents().len(), 3);
++        assert_eq!(canonical(&joiner.live_document()), canonical(&remote));
++        assert_eq!(closed(), [(7, "Renamed".to_string())]);
++
++        // Merges must give documents, each with no object in two places.
++        assert!(VectorcraftApp::live_check(&Value::Null).is_err());
++        let mut twice = session.clone();
++        let doc = &mut twice["documents"][0];
++        let layer = doc["layers"][0].clone();
++        doc["layers"].as_array_mut().unwrap().push(json!({"id": 9, "kind": {"type": "layer", "color": {"Preset": 1}, "children": [layer]}}));
++        assert!(VectorcraftApp::live_check(&twice).unwrap_err().contains("two places"));
++    }
++
++    #[test]
++    fn a_remote_change_waits_while_busy_and_undo_goes_to_the_session() {
++        let mut app = app_with_rect();
++        connect();
++        let retitled = |app: &VectorcraftApp, title: &str| {
++            let mut remote = app.live_document();
++            (remote["documents"][0]["title"], remote["documents"][0]["name"]) = (json!(title), json!(title));
++            canonical(&remote)
++        };
++        let base = canonical(&app.live_document());
++        let done = std::rc::Rc::new(Cell::new(false));
++        let to = done.clone();
++        queue(Some(base), retitled(&app, "Shared"), Box::new(move |r| to.set(r.is_ok())));
++        app.session.begin_interaction("Move").unwrap();
++        playground_live::frame(&mut app);
++        assert!(!done.get(), "a drag holds remote changes back");
++        app.session.commit_interaction().unwrap();
++        playground_live::frame(&mut app);
++        assert!(done.get());
++        assert_eq!(app.session.active().unwrap().doc.title, "Shared");
++        // Typing is quiet: a remote change keeps it first.
++        app.session.begin_interaction("Typing").unwrap();
++        app.session.preview("object.transform", &json!({"matrix": [1, 0, 0, 1, 0, 0]})).unwrap();
++        queue(Some(canonical(&app.live_document())), retitled(&app, "Typed"), Box::new(|_| {}));
++        playground_live::frame(&mut app);
++        assert!(app.session.active().is_some_and(|st| st.interaction.is_none() && st.doc.title == "Typed"));
++        let undo_steps = app.session.active().unwrap().history.undo.len();
++        app.run("edit.undo", json!({})).unwrap();
++        assert_eq!(activity().1, [false]);
++        assert_eq!(app.session.active().unwrap().history.undo.len(), undo_steps, "native Undo waits");
++        disconnect();
++        app.live_disconnected();
++        assert!(app.session.active().unwrap().history.undo.is_empty(), "native Undo starts again");
++    }
++
++    #[test]
++    fn presence_is_the_document_pointer_selection_and_gesture_while_a_shared_document_shows() {
++        let mut app = app_with_rect();
++        let doc = app.live_document()["documents"][0]["id"].clone();
++        app.run("select.all", json!({})).unwrap();
++        app.hover_doc = Some(craft_geom::Point::new(12.345, 67.0));
++        let ids: Vec<u64> = app.session.active().unwrap().selection.objects.iter().map(|id| id.0).collect();
++        let presence = app.live_presence();
++        assert!(!ids.is_empty() && presence["selection"] == json!(ids) && presence["doc"] == doc);
++        assert_eq!(presence["pointer"], json!([12.35, 67.0]));
++        assert_eq!(presence["artboard"], json!(app.session.active().unwrap().doc.artboards[0].id));
++        // Gestures in progress: the selection moved so far, a rectangle being drawn.
++        app.session.begin_interaction("Move").unwrap();
++        app.session.preview("object.transform", &json!({"matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
++        assert_eq!(app.live_presence()["move"], json!({"ids": ids, "m": [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]}));
++        app.session.cancel_interaction().unwrap();
++        app.session.begin_interaction("Rectangle").unwrap();
++        app.session.preview("shape.rectangle", &json!({"x": 100, "y": 100, "width": 40, "height": 20})).unwrap();
++        let band = &app.live_presence()["bands"][0];
++        assert!([[100.0, 100.0], [140.0, 100.0], [140.0, 120.0], [100.0, 120.0]].iter().all(|p| band.as_array().unwrap().chunks(2).any(|q| q == p)), "{band}");
++        app.session.cancel_interaction().unwrap();
++        app.run("file.new", json!({})).unwrap();
++        app.live_document();
++        assert!(app.live_presence()["doc"].as_u64().is_some_and(|d| json!(d) != doc), "on another document");
++    }
++}
+diff --git a/crates/ui-egui/live/presence.rs b/crates/ui-egui/live/presence.rs
+new file mode 100644
+index 0000000..d8fc711
+--- /dev/null
++++ b/crates/ui-egui/live/presence.rs
+@@ -0,0 +1,378 @@
++//! Live editing in a Playground session: the others' marks over the canvas, and this person's gesture in progress for
++//! them. A child of `canvas`, so the others' objects are outlined as the canvas outlines its own selection
++//! ([`node_outline`]).
++//!
++//! The shared document changes when a gesture ends (typing aside: it reaches the others as it is typed). Until then a
++//! presence carries the gesture ([`gestures`]), in document points, outlines as flat `[x0, y0, x1, y1, …]` (a closed one
++//! ends where it starts):
++//! - `move`: `{ ids, m }`, objects being moved, scaled, rotated, reflected or sheared (the Selection tool, Free
++//!   Transform, the transform tools): those objects, as the others have them, through the affine `m` so far;
++//! - `ghosts`: the objects another gesture is changing (anchors, reshapes, widths), as they are so far;
++//! - `bands`: the shapes being drawn (the Rectangle, Ellipse, Polygon, Star, Line Segment, grid… tools);
++//! - `strokes` and `width`: what the Pencil, the Paintbrush, the Blob Brush, the Eraser or the Pen is drawing, and its
++//!   width.
++//!
++//! The others' marks are drawn under this person's own selection and tool overlays: ghosts, strokes and bands, then
++//! selection outlines, then pointers with name tags, each in that person's color, easing toward the latest state. The
++//! pointers, colors and easing are the playground-live crate's ([`presence`]); the shapes of objects (ghosts, strokes,
++//! bands, outlines) are VectorCraft's own, drawn here in the kit's colors.
++
++use std::cell::RefCell;
++
++use craft_geom::{Affine, BezPath, PathEl, Point};
++use egui::{Color32, Mesh, Painter, Pos2, Shape, Stroke, pos2};
++use playground_live::{Presence, presence};
++use serde_json::{Value, json};
++use vectorcraft_doc::{Document, Node, NodeId};
++use vectorcraft_engine::DocState;
++use vectorcraft_tools::Overlay;
++
++use super::CanvasView;
++use super::outline::{ViewHides, node_outline, too_many_anchors};
++use crate::VectorcraftApp;
++
++/// The most objects, outlines and selected objects a presence carries, or is drawn with.
++const MAX_ITEMS: usize = 50;
++/// The most outline points a presence carries (the shell sends at most 4 KiB of it).
++pub(crate) const MAX_POINTS: usize = 200;
++/// Remote coordinates this far off (document points), or no numbers, are not drawn.
++const FAR: f64 = 1e7;
++
++thread_local! {
++    /// The Blob Brush's or the Eraser's stroke in progress (only the tool has it until it ends), and its width.
++    static BRUSH: RefCell<Option<(BezPath, f64)>> = const { RefCell::new(None) };
++}
++
++/// Each frame: the Blob Brush's or the Eraser's stroke so far, for [`gestures`].
++pub(crate) fn frame(app: &mut VectorcraftApp) {
++    let brush = matches!(app.session.tool_id(), "blobBrush" | "eraser") && app.session.tool_busy();
++    let stroke = brush.then(|| {
++        let width = app.session.tool_options()["size"].as_f64().unwrap_or(1.0);
++        let view = app.view_info();
++        app.session.overlays(view).into_iter().find_map(|o| if let Overlay::Path { path, .. } = o { Some((path, width)) } else { None })
++    });
++    BRUSH.set(stroke.flatten());
++}
++
++/// This person's gesture in progress on `st` (the shared document, shown here) into `out`, with at most `points`
++/// outline points.
++pub(crate) fn gestures(app: &VectorcraftApp, st: &DocState, points: usize, out: &mut Value) {
++    let zoom = app.view().map_or(1.0, |v| v.zoom).max(1e-6);
++    let mut left = points;
++    if let Some((path, width)) = BRUSH.with_borrow(Clone::clone) {
++        out["strokes"] = flat(rings(&path, zoom), zoom, &mut left, true);
++        out["width"] = fine(width).into();
++        return;
++    }
++    let Some(it) = st.interaction.as_ref().filter(|it| it.label != "Typing") else { return };
++    let Some((cmd, params)) = &it.preview else { return };
++    let anchors = params["anchors"] == true && !it.selection.anchors.is_empty();
++    let m: Option<Vec<f64>> = params["matrix"].as_array().and_then(|m| m.iter().map(Value::as_f64).collect());
++    if let Some(m) = m.filter(|m| cmd == "object.transform" && !anchors && m.len() == 6) {
++        let ids: Vec<u64> = match params["ids"].as_array() {
++            Some(ids) => ids.iter().filter_map(Value::as_u64).take(MAX_ITEMS).collect(),
++            None => it.selection.objects.iter().take(MAX_ITEMS).map(|id| id.0).collect(),
++        };
++        let m: Vec<f64> = m.iter().enumerate().map(|(i, v)| if i < 4 { (v * 1e4).round() / 1e4 } else { fine(*v) }).collect();
++        out["move"] = json!({ "ids": ids, "m": m });
++        return;
++    }
++    let (changed, added) = changes(&it.doc, &st.doc);
++    let symbols = st.doc.symbol_boxes();
++    let hides = ViewHides::of(app);
++    let outlines = |nodes: &[&Node]| {
++        let mut bp = BezPath::new();
++        nodes.iter().for_each(|n| bp.extend(node_outline(n, &symbols, hides)));
++        rings(&bp, zoom)
++    };
++    let width = || added.iter().chain(&changed).next().map_or(1.0, |n| fine(n.appearance.stroke_width()));
++    match cmd.as_str() {
++        // The Pencil's and the Paintbrush's points as the hand draws them (the path is fitted to them).
++        "path.freehand" | "brush.freehand" => {
++            let p = |p: &Value| Some(Point::new(p[0].as_f64()?, p[1].as_f64()?));
++            let hand: Vec<Point> = params["points"].as_array().into_iter().flatten().filter_map(p).collect();
++            out["strokes"] = flat(vec![hand], zoom, &mut left, true);
++            out["width"] = width().into();
++        }
++        // The Pen's path, anchor by anchor.
++        "path.create" | "path.appendAnchor" | "path.close" | "path.curvature" => {
++            out["strokes"] = flat(outlines(&[added.as_slice(), changed.as_slice()].concat()), zoom, &mut left, true);
++            out["width"] = width().into();
++        }
++        _ => {
++            for (key, nodes) in [("bands", &added), ("ghosts", &changed)].into_iter().filter(|(_, n)| !n.is_empty()) {
++                out[key] = flat(outlines(nodes), zoom, &mut left, false);
++            }
++        }
++    }
++}
++
++/// The objects a gesture changed in `now` since `before` (its snapshot), the outermost changed, and those it added;
++/// [`MAX_ITEMS`] at most.
++fn changes<'a>(before: &Document, now: &'a Document) -> (Vec<&'a Node>, Vec<&'a Node>) {
++    fn walk<'a>(before: &Document, old: &[std::sync::Arc<Node>], new: &'a [std::sync::Arc<Node>], out: &mut (Vec<&'a Node>, Vec<&'a Node>)) {
++        for (i, n) in new.iter().enumerate() {
++            if out.0.len() + out.1.len() >= MAX_ITEMS {
++                return;
++            }
++            let was = old.get(i).filter(|o| o.id == n.id).map(|o| &**o).or_else(|| before.node(n.id));
++            match was {
++                None => out.1.push(n),
++                Some(o) if std::ptr::eq(o, &**n) => {}
++                Some(o) => {
++                    let found = out.0.len() + out.1.len();
++                    if let (Some(oc), Some(nc)) = (o.children(), n.children()) {
++                        walk(before, oc, nc, out);
++                    }
++                    // A layer is no object; a group none of whose objects changed changed itself.
++                    if out.0.len() + out.1.len() == found && !n.is_layer() {
++                        out.0.push(n);
++                    }
++                }
++            }
++        }
++    }
++    let mut out = (Vec::new(), Vec::new());
++    walk(before, &before.layers, &now.layers, &mut out);
++    out
++}
++
++/// `bp` flattened (to a tenth of a pixel at `zoom`) into polylines of document points, a closed one ending where it
++/// starts.
++fn rings(bp: &BezPath, zoom: f64) -> Vec<Vec<Point>> {
++    let mut out: Vec<Vec<Point>> = Vec::new();
++    craft_geom::flatten(bp.elements().iter().copied(), 0.1 / zoom, &mut |el| match el {
++        PathEl::MoveTo(p) => out.push(vec![p]),
++        PathEl::LineTo(p) => out.last_mut().into_iter().for_each(|r| r.push(p)),
++        PathEl::ClosePath => out.last_mut().into_iter().filter(|r| r.last() != r.first()).for_each(|r| r.push(r[0])),
++        _ => {}
++    });
++    out
++}
++
++/// `bp` as polylines of screen points in `xf`'s view.
++fn to_screen_path(bp: &BezPath, xf: &CanvasView) -> Vec<Vec<Pos2>> {
++    rings(bp, xf.zoom).iter().map(|r| r.iter().map(|p| xf.to_screen(*p)).collect()).collect()
++}
++
++/// `rings` as flat `[x0, y0, …]` arrays: each point a pixel (at `zoom`) or more from the one before, at most `left`
++/// points in all (it goes down by what they take), the newest (`newest`, the last ones) or the first when cut.
++fn flat(rings: Vec<Vec<Point>>, zoom: f64, left: &mut usize, newest: bool) -> Value {
++    let mut rings: Vec<Vec<Point>> = rings
++        .into_iter()
++        .map(|r| {
++            let mut kept: Vec<Point> = Vec::new();
++            for (i, p) in r.iter().enumerate() {
++                if kept.last().is_none_or(|q| q.distance(*p) * zoom >= 1.0 || i + 1 == r.len()) {
++                    kept.push(*p);
++                }
++            }
++            kept
++        })
++        .filter(|r| r.len() >= 2)
++        .collect();
++    if newest {
++        rings.reverse();
++    }
++    let mut out = Vec::new();
++    for mut r in rings.into_iter().take(MAX_ITEMS) {
++        if *left < 2 {
++            break;
++        }
++        if r.len() > *left {
++            match newest {
++                true => drop(r.drain(..r.len() - *left)),
++                false => r.truncate(*left),
++            }
++        }
++        *left -= r.len();
++        out.push(r.iter().flat_map(|p| [fine(p.x), fine(p.y)]).collect::<Vec<f64>>());
++    }
++    if newest {
++        out.reverse();
++    }
++    json!(out)
++}
++
++/// `x` in hundredths: finer than a pixel up to 100× zoom, and short in JSON.
++pub(crate) fn fine(x: f64) -> f64 {
++    (x * 100.0).round() / 100.0
++}
++
++/// A remote point, unless it is no number or too far off.
++fn point(x: &Value, y: &Value) -> Option<Point> {
++    let (x, y) = (x.as_f64()?, y.as_f64()?);
++    (x.abs() < FAR && y.abs() < FAR).then(|| Point::new(x, y))
++}
++
++/// Remote outlines (flat `[x0, y0, …]` arrays); one with a point that is no number or too far off is skipped.
++fn lines(v: &Value) -> Vec<Vec<Point>> {
++    let line = |l: &Value| -> Option<Vec<Point>> { l.as_array()?.chunks_exact(2).map(|c| point(&c[0], &c[1])).collect() };
++    v.as_array().into_iter().flatten().take(MAX_ITEMS).filter_map(line).filter(|l| l.len() >= 2).collect()
++}
++
++/// The box around `lines`, as `[x0, y0, x1, y1]`.
++fn bounds(lines: &[Vec<Point>]) -> Option<[f64; 4]> {
++    let mut points = lines.iter().flatten();
++    let first = points.next()?;
++    Some(points.fold([first.x, first.y, first.x, first.y], |b, p| [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)]))
++}
++
++/// The affine taking box `from` onto box `to`; a side with no extent keeps its size.
++fn fit(from: [f64; 4], to: [f64; 4]) -> Affine {
++    let scale = |a: f64, b: f64| if a > 1e-9 { b / a } else { 1.0 };
++    let (sx, sy) = (scale(from[2] - from[0], to[2] - to[0]), scale(from[3] - from[1], to[3] - to[1]));
++    Affine::translate((to[0], to[1])) * Affine::scale_non_uniform(sx, sy) * Affine::translate((-from[0], -from[1]))
++}
++
++/// The others on the document shown here, over the canvas (after the art, before this person's selection and tool
++/// overlays): their gestures in progress, their selected objects, their pointers with their names. Remote numbers that
++/// do not resolve or fit are skipped.
++pub(crate) fn draw(app: &VectorcraftApp, ctx: &egui::Context, painter: &Painter, xf: &CanvasView) {
++    let Some((st, doc)) = crate::playground::shown(app) else { return };
++    let others: Vec<Presence> = presence::others().into_iter().filter(|o| o.state["doc"].as_u64() == Some(doc)).collect();
++    if others.is_empty() {
++        return;
++    }
++    let symbols = st.doc.symbol_boxes();
++    let hides = ViewHides::of(app);
++    let far =f64::from(xf.rect.width().min(xf.rect.height())) / 4.0;
++    let px = xf.zoom;
++    for o in &others {
++        let (color, state) = (presence::color(o), &o.state);
++        // Objects moved: as the others have them, through the affine so far (other objects: it starts again).
++        let ids: Vec<u64> = state["move"]["ids"].as_array().into_iter().flatten().take(MAX_ITEMS).filter_map(Value::as_u64).collect();
++        let m: Option<Vec<f64>> = state["move"]["m"].as_array().and_then(|m| m.iter().map(Value::as_f64).collect());
++        let m = m.and_then(|m| <[f64; 6]>::try_from(m).ok()).filter(|m| m.iter().all(|v| v.abs() < FAR));
++        let nodes: Vec<&Node> = ids.iter().filter_map(|id| st.doc.node(NodeId(*id))).collect();
++        let size = nodes.iter().filter_map(|n| n.geometric_bounds_with(&symbols)).fold(1.0, |s: f64, b| s.max(b.width()).max(b.height()));
++        if let Some(m) = m.filter(|_| !nodes.is_empty()).and_then(|m| presence::ease(ctx, &o.id, &format!("move {ids:?}"), m, [size * px, size * px, size * px, size * px, px, px], [far; 6])) {
++            let boxes = too_many_anchors(nodes.iter().copied(), hides);
++            for n in nodes {
++                let mut outline = match boxes {
++                    true => n.geometric_bounds_with(&symbols).map(|b| craft_geom::shapes::rectangle(b).to_bezpath()).unwrap_or_default(),
++                    false => node_outline(n, &symbols, hides),
++                };
++                outline.apply_affine(Affine::new(m));
++                ghost(painter, to_screen_path(&outline, xf), color);
++            }
++        }
++        // Ghosts and bands: drawn into their box as it eases.
++        let (ghosts, bands) = (lines(&state["ghosts"]), lines(&state["bands"]));
++        let target = bounds(&[ghosts.as_slice(), bands.as_slice()].concat());
++        let frame = target.and_then(|t| presence::ease(ctx, &o.id, "frame", t, [px; 4], [far; 4]));
++        if let Some((from, to)) = target.zip(frame) {
++            let at = fit(from, to);
++            let screen = |l: &Vec<Point>| l.iter().map(|p| xf.to_screen(at * *p)).collect::<Vec<Pos2>>();
++            ghost(painter, ghosts.iter().map(screen).collect(), color);
++            for band in bands.iter().map(screen) {
++                painter.extend(Shape::dashed_line(&band, Stroke::new(1.5, color), 4.0, 3.0));
++            }
++        }
++        // Strokes: their newest point eases.
++        let mut strokes = lines(&state["strokes"]);
++        let head = strokes.last().and_then(|l| l.last()).and_then(|p| presence::ease(ctx, &o.id, "head", [p.x, p.y], [px; 2], [far; 2]));
++        if let (Some(last), Some([x, y])) = (strokes.last_mut().and_then(|l| l.last_mut()), head) {
++            *last = Point::new(x, y);
++        }
++        let width = state["width"].as_f64().filter(|w| *w > 0.0 && *w < FAR).unwrap_or(1.0);
++        for l in &strokes {
++            stroke(painter, l.iter().map(|p| xf.to_screen(*p)).collect(), (width * px).clamp(2.0, 400.0) as f32, color);
++        }
++    }
++    // Selected objects, outlined as the canvas outlines its own selection.
++    for o in &others {
++        let ids = o.state["selection"].as_array().into_iter().flatten().take(MAX_ITEMS).filter_map(Value::as_u64);
++        let nodes: Vec<&Node> = ids.filter_map(|id| st.doc.node(NodeId(id))).collect();
++        let boxes = too_many_anchors(nodes.iter().copied(), hides);
++        for n in nodes {
++            let outline = match boxes {
++                true => n.geometric_bounds_with(&symbols).map(|b| craft_geom::shapes::rectangle(b).to_bezpath()),
++                false => Some(node_outline(n, &symbols, hides)),
++            };
++            if let Some(bp) = outline {
++                for ring in to_screen_path(&bp, xf).into_iter().filter(|r| r.len() >= 2) {
++                    painter.add(Shape::line(ring, Stroke::new(2.0, presence::color(o))));
++                }
++            }
++        }
++    }
++    // Pointers, with their names.
++    for o in &others {
++        let target = point(&o.state["pointer"][0], &o.state["pointer"][1]).map(|p| [p.x, p.y]);
++        if let Some([x, y]) = target.and_then(|t| presence::ease(ctx, &o.id, "pointer", t, [px; 2], [far; 2])) {
++            presence::cursor(painter, xf.to_screen(Point::new(x, y)), presence::color(o), &o.name);
++        }
++    }
++}
++
++/// Outlines being moved or changed (screen points): the closed ones filled with `color` at 28%, all edged at 85%.
++fn ghost(painter: &Painter, rings: Vec<Vec<Pos2>>, color: Color32) {
++    let closed = |r: &&Vec<Pos2>| r.len() > 3 && r.first() == r.last();
++    fill(painter, rings.iter().filter(closed), color.gamma_multiply(0.28));
++    let edge = Stroke::new(1.5, color.gamma_multiply(0.85));
++    for r in rings {
++        match closed(&&r) {
++            true => painter.add(Shape::closed_line(r[..r.len() - 1].to_vec(), edge)),
++            false => painter.add(Shape::line(r, edge)),
++        };
++    }
++}
++
++/// The inside of closed polylines (screen points, even-odd), in rows a point high across what the painter shows.
++fn fill<'a>(painter: &Painter, rings: impl Iterator<Item = &'a Vec<Pos2>>, color: Color32) {
++    let edges: Vec<(Pos2, Pos2)> = rings.flat_map(|r| r.windows(2).map(|w| (w[0], w[1]))).collect();
++    // ponytail: every edge per row; an active-edge table if ghosts of huge selections get slow.
++    if edges.is_empty() || edges.len() > 4_000 {
++        return;
++    }
++    let clip = painter.clip_rect();
++    let (top, bottom) = edges.iter().fold((f32::MAX, f32::MIN), |(t, b), (p, q)| (t.min(p.y).min(q.y), b.max(p.y).max(q.y)));
++    let (mut y, bottom) = (top.max(clip.top()).floor() + 0.5, bottom.min(clip.bottom()));
++    let (mut mesh, mut xs) = (Mesh::default(), Vec::new());
++    while y < bottom {
++        xs.clear();
++        xs.extend(edges.iter().filter(|(p, q)| (p.y <= y) != (q.y <= y)).map(|(p, q)| p.x + (y - p.y) / (q.y - p.y) * (q.x - p.x)));
++        xs.sort_by(f32::total_cmp);
++        for span in xs.chunks_exact(2) {
++            let (x0, x1) = (span[0].max(clip.left()), span[1].min(clip.right()));
++            if x1 > x0 {
++                mesh.add_colored_rect(egui::Rect::from_min_max(pos2(x0, y - 0.5), pos2(x1, y + 0.5)), color);
++            }
++        }
++        y += 1.0;
++    }
++    painter.add(mesh);
++}
++
++/// A stroke being drawn (screen points): `color` at 70%, `width` wide, with round ends.
++fn stroke(painter: &Painter, line: Vec<Pos2>, width: f32, color: Color32) {
++    let color = color.gamma_multiply(0.7);
++    let ends = [(line[0], line[1]), (line[line.len() - 1], line[line.len() - 2])];
++    painter.add(Shape::line(line, Stroke::new(width, color)));
++    for (end, next) in ends {
++        let d = (end - next).normalized();
++        if d.is_finite() && width > 3.0 {
++            let half = (0..=12).map(|i| std::f32::consts::PI * i as f32 / 12.0);
++            painter.add(Shape::convex_polygon(half.map(|a| end + (d.rot90() * a.cos() + d * a.sin()) * width / 2.0).collect(), color, Stroke::NONE));
++        }
++    }
++}
++
++/// Dots on tab `i` (`rect`) in the colors of the others on its document.
++#[allow(dead_code)]
++pub(crate) fn tab(app: &VectorcraftApp, ui: &egui::Ui, i: usize, rect: egui::Rect) {
++    let Some(doc) = app.session.documents().get(i).and_then(|d| crate::playground::session_id(d.uid)) else { return };
++    let here: Vec<Presence> = presence::others().into_iter().filter(|o| o.state["doc"].as_u64() == Some(doc)).take(8).collect();
++    let left = rect.center().x - 4.0 * (here.len().max(1) - 1) as f32;
++    for (k, o) in here.iter().enumerate() {
++        ui.painter().circle(pos2(left + 8.0 * k as f32, rect.bottom() - 5.0), 3.0, presence::color(o), Stroke::new(1.0, Color32::WHITE));
++    }
++}
++
++/// Home's "In this session": the session's documents closed here, a row each that opens it again.
++pub(crate) fn home(app: &mut VectorcraftApp, ui: &mut egui::Ui) {
++    let closed = crate::playground::closed();
++    if closed.is_empty() {
++        return;
++    }
++    ui.add_space(28.0);
++    ui.label(egui::RichText::new("In this session").font(crate::theme::semibold(14.0)));
++    ui.add_space(8.0);
++    for (id, name) in closed {
++        if ui.link(egui::RichText::new(&name).size(13.0)).clicked() {
++            crate::playground::reopen(app, id);
++        }
++    }
++}

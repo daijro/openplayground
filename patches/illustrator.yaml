@@ -1,3 +1,14 @@
+# Rule 0: engine files still importing the geometry crate by its old name.
+# What it's for: upstream head moved `vectorcraft_geom` out to the external `craft_geom` crate but left
+#   crates/engine/src/cmd/cutjob.rs importing the old name, so the engine doesn't compile.
+# How: drops the "vector" from `use vectorcraft_geom::`. Matches nothing but the end of the file (a no-op) where
+#   the old crate still exists (release has no such import).
+# Verify: node scripts/build.mjs check illustrator head
+# If upstream changes: delete once upstream's imports are fixed.
+- file: crates/engine/src/cmd/cutjob.rs
+  find: '(?<=^use )vector(?=craft_geom::)|(?![\s\S])'
+  replace: ''
+
 # Follow the browser's light/dark preference at startup (Dark (its darkest) in dark mode, Light otherwise), through
 # the app's UI brightness preference, which it applies every frame. Set on the new Session the web app starts with,
 # so an app restarted after a GPU loss keeps the user's choice.
