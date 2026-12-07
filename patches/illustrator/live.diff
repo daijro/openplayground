@@ -648,7 +648,7 @@ index 0000000..0043eba
 +        let mut app = app_with_rect();
 +        let doc = app.live_document()["documents"][0]["id"].clone();
 +        app.run("select.all", json!({})).unwrap();
-+        app.hover_doc = Some(vectorcraft_geom::Point::new(12.345, 67.0));
++        app.hover_doc = Some(vectorcraft_doc::geom::Point::new(12.345, 67.0));
 +        let ids: Vec<u64> = app.session.active().unwrap().selection.objects.iter().map(|id| id.0).collect();
 +        let presence = app.live_presence();
 +        assert!(!ids.is_empty() && presence["selection"] == json!(ids) && presence["doc"] == doc);
@@ -701,7 +701,7 @@ index 0000000..d8fc711
 +use serde_json::{Value, json};
 +use vectorcraft_doc::{Document, Node, NodeId};
 +use vectorcraft_engine::DocState;
-+use vectorcraft_geom::{Affine, BezPath, PathEl, Point};
++use vectorcraft_doc::geom::{Affine, BezPath, PathEl, Point};
 +use vectorcraft_tools::Overlay;
 +
 +use super::CanvasView;
@@ -818,7 +818,7 @@ index 0000000..d8fc711
 +/// starts.
 +fn rings(bp: &BezPath, zoom: f64) -> Vec<Vec<Point>> {
 +    let mut out: Vec<Vec<Point>> = Vec::new();
-+    vectorcraft_geom::flatten(bp.elements().iter().copied(), 0.1 / zoom, &mut |el| match el {
++    vectorcraft_doc::geom::flatten(bp.elements().iter().copied(), 0.1 / zoom, &mut |el| match el {
 +        PathEl::MoveTo(p) => out.push(vec![p]),
 +        PathEl::LineTo(p) => out.last_mut().into_iter().for_each(|r| r.push(p)),
 +        PathEl::ClosePath => out.last_mut().into_iter().filter(|r| r.last() != r.first()).for_each(|r| r.push(r[0])),
@@ -927,7 +927,7 @@ index 0000000..d8fc711
 +            let boxes = too_many_anchors(nodes.iter().copied(), hides);
 +            for n in nodes {
 +                let mut outline = match boxes {
-+                    true => n.geometric_bounds_with(&symbols).map(|b| vectorcraft_geom::shapes::rectangle(b).to_bezpath()).unwrap_or_default(),
++                    true => n.geometric_bounds_with(&symbols).map(|b| vectorcraft_doc::geom::shapes::rectangle(b).to_bezpath()).unwrap_or_default(),
 +                    false => node_outline(n, &symbols, hides),
 +                };
 +                outline.apply_affine(Affine::new(m));
@@ -964,7 +964,7 @@ index 0000000..d8fc711
 +        let boxes = too_many_anchors(nodes.iter().copied(), hides);
 +        for n in nodes {
 +            let outline = match boxes {
-+                true => n.geometric_bounds_with(&symbols).map(|b| vectorcraft_geom::shapes::rectangle(b).to_bezpath()),
++                true => n.geometric_bounds_with(&symbols).map(|b| vectorcraft_doc::geom::shapes::rectangle(b).to_bezpath()),
 +                false => Some(node_outline(n, &symbols, hides)),
 +            };
 +            if let Some(bp) = outline {
