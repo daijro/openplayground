@@ -788,9 +788,10 @@ index 0000000..3ef6251
 +    let notes: Vec<_> = selected.iter().filter_map(|&i| sequence.notes.get(i)).take(MAX_ITEMS).map(|n| json!([n.start, n.pitch, n.length])).collect();
 +    state["midi"] = json!({"clip": r.clip, "notes": notes});
 +    if let Some(d) = &app.midi.drag {
-+        let dragged = |i: &usize| *i == d.index || (!d.resize && selected.contains(i) && selected.contains(&d.index));
++        let resize = compat::resizing(d);
++        let dragged = |i: &usize| *i == d.index || (!resize && selected.contains(i) && selected.contains(&d.index));
 +        let ghosts: Vec<_> = (sequence.notes.iter().enumerate().filter(|(i, _)| dragged(i)).take(MAX_ITEMS))
-+            .map(|(_, n)| match d.resize {
++            .map(|(_, n)| match resize {
 +                true => json!([n.start, n.pitch, (n.length + d.dx_ticks).max(1)]),
 +                false => json!([(n.start + d.dx_ticks).max(0), (i64::from(n.pitch) + d.dy_semi).clamp(0, 127), n.length]),
 +            })

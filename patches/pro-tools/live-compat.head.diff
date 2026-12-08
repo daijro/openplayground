@@ -2,7 +2,7 @@ diff --git a/crates/ui-egui/src/edit_window/live/compat.rs b/crates/ui-egui/src/
 new file mode 100644
 --- /dev/null
 +++ b/crates/ui-egui/src/edit_window/live/compat.rs
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,32 @@
 +//! The Edit window's helpers [`super`] uses, where this version of SoundCraft has them (in its submodules).
 +use crate::Gesture;
 +use soundcraft_model::{Clip, Fade};
@@ -13,6 +13,11 @@ new file mode 100644
 +pub(super) use crate::edit_window::input::midi_clip_span;
 +pub(super) use crate::edit_window::layout::{rect, sample_at, x_of};
 +pub(super) use crate::edit_window::ops;
++
++/// Whether a MIDI note drag resizes the note (rather than moving the selection).
++pub(super) fn resizing(d: &crate::panels::midi_editor::NoteDrag) -> bool {
++    d.trim.is_some()
++}
 +
 +/// The height the clip name takes at the top of a clip (0 where names are hidden).
 +pub(super) fn clip_name_height(s: &soundcraft_model::Session, lane: egui::Rect) -> f32 {
