@@ -222,6 +222,13 @@
 - file: crates/session/src/editing.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: the clock, files and threads (patches/ableton-live.yaml).\n#[cfg(target_arch = \"wasm32\")] use suhina_playground::std;\n"
+- file: crates/session/src/freeze_cache.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: the clock, files and threads (patches/ableton-live.yaml).\n#[cfg(target_arch = \"wasm32\")] use suhina_playground::std;\n"
+# The in-memory File has no set_modified: on wasm the freeze cache's "used now" note is skipped (the cache is never cleaned there).
+- file: crates/session/src/freeze_cache.rs
+  find: '\bfile\.set_modified\(SystemTime::now\(\)\)'
+  replace: '{ #[cfg(not(target_arch = "wasm32"))] { file.set_modified(SystemTime::now()) } #[cfg(target_arch = "wasm32")] { let _ = file; Ok(()) } }'
 - file: crates/session/src/files.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: the clock, files and threads (patches/ableton-live.yaml).\n#[cfg(target_arch = \"wasm32\")] use suhina_playground::std;\n"
