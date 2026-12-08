@@ -1,0 +1,54 @@
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -300,3 +300,10 @@
+
+ #[cfg(test)]
+ mod tests;
++
++/// Live editing in a Playground session: draws the others' marks on the canvas (the slide's origin on screen and its scale), under this person's own overlays.
++pub static LIVE_PAINT: std::sync::OnceLock<fn(&SlideApp, &egui::Painter, egui::Pos2, f32)> = std::sync::OnceLock::new();
++/// Live editing in a Playground session: lists the session's presentations on File › Home; true when one was chosen.
++pub static LIVE_HOME: std::sync::OnceLock<fn(&mut SlideApp, &mut egui::Ui) -> bool> = std::sync::OnceLock::new();
++/// Live editing in a Playground session: marks a slide thumbnail (its image, its slide's index) with the others on it.
++pub static LIVE_THUMB: std::sync::OnceLock<fn(&SlideApp, &egui::Ui, egui::Rect, usize)> = std::sync::OnceLock::new();
+diff --git a/crates/ui-egui/src/canvas/overlays.rs b/crates/ui-egui/src/canvas/overlays.rs
+--- a/crates/ui-egui/src/canvas/overlays.rs
++++ b/crates/ui-egui/src/canvas/overlays.rs
+@@ -148,3 +148,4 @@
+
+ pub(super) fn overlays(app: &mut SlideApp, ui: &Ui, painter: &egui::Painter, xf: Xf, t: &Tokens) {
++    if let Some(paint) = crate::LIVE_PAINT.get() { paint(app, painter, xf.origin, xf.scale); }
+     // Spelling squiggles under misspelt words (checked in the background).
+     if let Some(st) = app.session.active() {
+diff --git a/crates/ui-egui/src/backstage/files.rs b/crates/ui-egui/src/backstage/files.rs
+--- a/crates/ui-egui/src/backstage/files.rs
++++ b/crates/ui-egui/src/backstage/files.rs
+@@ -207,3 +207,4 @@
+ /// presentations (with a link to Open). The same page is the start screen.
+ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
++    if crate::LIVE_HOME.get().is_some_and(|list| list(app, ui)) { out.close = true; }
+     let t = Tokens::get(ui.ctx());
+     ui.horizontal(|ui| {
+diff --git a/crates/ui-egui/src/panels/thumbs.rs b/crates/ui-egui/src/panels/thumbs.rs
+--- a/crates/ui-egui/src/panels/thumbs.rs
++++ b/crates/ui-egui/src/panels/thumbs.rs
+@@ -263,5 +263,6 @@
+         if resp.drag_started() {
+             start_slide_drag(app, i);
+         }
++        if let Some(badges) = crate::LIVE_THUMB.get() { badges(app, ui, img, i); }
+         resp.context_menu(|ui| slide_menu(app, ui, i));
+     }
+     if need_more {
+diff --git a/crates/ui-egui/src/sorter.rs b/crates/ui-egui/src/sorter.rs
+--- a/crates/ui-egui/src/sorter.rs
++++ b/crates/ui-egui/src/sorter.rs
+@@ -251,5 +251,6 @@
+                 if resp.drag_started() && app.sorter.drag.is_none() {
+                     crate::thumbs::start_slide_drag(app, i);
+                 }
++                if let Some(badges) = crate::LIVE_THUMB.get() { badges(app, ui, img, i); }
+                 resp.context_menu(|ui| crate::thumbs::slide_menu(app, ui, i));
+             }
+         });

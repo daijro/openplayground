@@ -1,0 +1,206 @@
+diff --git a/crates/ui-egui/src/services.rs b/crates/ui-egui/src/services.rs
+--- a/crates/ui-egui/src/services.rs
++++ b/crates/ui-egui/src/services.rs
+@@ -63,5 +63,8 @@
+     /// through `download`, which the host also points at the page: they are copies.
+     pub host_save: Option<HostSaveFn>,
+     pub inbox: Option<Inbox>,
++    /// playground (patches/powerpoint/playground.release.diff): ask where to save: the suggested name and the deck's bytes
++    /// (for a download). A "Keep" answer comes back as `file.saveAs {path: "browser:/…"}` on the control channel.
++    pub save_as_async: Option<Box<dyn FnMut(&str, Vec<u8>)>>,
+     /// Image on the system clipboard (PNG bytes), when the host can read one.
+     pub clipboard_image: Option<Box<dyn FnMut() -> Option<Vec<u8>>>>,
+diff --git a/crates/ui-egui/src/app/files.rs b/crates/ui-egui/src/app/files.rs
+--- a/crates/ui-egui/src/app/files.rs
++++ b/crates/ui-egui/src/app/files.rs
+@@ -470,6 +470,14 @@
+         } else if self.services.host_save.is_some() {
+             let _ = self.save_to_host(Some(ext));
++        } else if let Some(ask) = self.services.save_as_async.as_mut()
++            && let Some(d) = self.session.active()
++        {
++            // playground (patches/powerpoint/playground.release.diff): Keep in browser storage, or download.
++            match deckcraft_engine::cmd::file::save_bytes(&d.doc, ext) {
++                Ok(bytes) => ask(&suggested, bytes),
++                Err(e) => self.set_status(e.to_string()),
++            }
+         } else if let Some(dl) = self.services.download.as_mut()
+             && let Some(d) = self.session.active()
+         {
+diff --git a/apps/deckcraft-web/src/web.rs b/apps/deckcraft-web/src/web.rs
+--- a/apps/deckcraft-web/src/web.rs
++++ b/apps/deckcraft-web/src/web.rs
+@@ -194,19 +194,20 @@
+         open_async: Some(Box::new(move |purpose: &str, request: u64| {
+             let inbox = open_inbox.clone();
+             let ctx = ctx.clone();
++            let types = playground::file_types(purpose);
+             let dialog = match purpose {
+                 "picture" => rfd::AsyncFileDialog::new().add_filter("Pictures", PICTURE_EXTS),
+                 "audio" => rfd::AsyncFileDialog::new().add_filter("Audio", AUDIO_EXTS),
+                 "video" => rfd::AsyncFileDialog::new().add_filter("Video", VIDEO_EXTS),
+                 _ => rfd::AsyncFileDialog::new().add_filter("Presentations", PRESENTATION_EXTS),
+             };
+             wasm_bindgen_futures::spawn_local(async move {
+-                let Some(file) = dialog.pick_file().await else {
++                let Some(file) = playground::pick_file(dialog, types).await else {
+                     push_inbox(&inbox, InboxEvent::Cancelled { id: request });
+                     ctx.request_repaint();
+                     return;
+                 };
+-                let bytes = file.read().await;
+-                push_inbox(&inbox, InboxEvent::File(InboxFile { id: request, name: file.file_name(), bytes }));
++                let (name, bytes) = file;
++                push_inbox(&inbox, InboxEvent::File(InboxFile { id: request, name, bytes }));
+                 ctx.request_repaint();
+             });
+         })),
+diff --git a/apps/deckcraft-web/src/web/playground.rs b/apps/deckcraft-web/src/web/playground.rs
+new file mode 100644
+--- /dev/null
++++ b/apps/deckcraft-web/src/web/playground.rs
+@@ -0,0 +1,172 @@
++//! playground (patches/powerpoint.yaml): the bridge between DeckCraft's web services and openplayground's browser
++//! file storage, `globalThis.playgroundFiles` (shell/files.js in github.com/daijro/openplayground).
++
++use std::sync::mpsc::Sender;
++
++use deckcraft_ui_egui::{ControlRequest, Services, SlideApp};
++use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
++
++/// Route the app's file services through browser storage: the control channel Save As answers come back on, and the
++/// services below. Without the shell (a page not served by openplayground) nothing changes: the rfd picker and
++/// downloads stay.
++pub fn attach(app: SlideApp, ctx: &egui::Context) -> SlideApp {
++    let (control, receiver) = std::sync::mpsc::channel();
++    let mut app = app.with_control(receiver);
++    install(&mut app.services, control, ctx.clone());
++    app
++}
++
++fn install(services: &mut Services, control: Sender<ControlRequest>, ctx: egui::Context) {
++    if api().is_none() {
++        log::warn!("playground: no playgroundFiles on this page; keeping downloads");
++        return;
++    }
++    let _ = deckcraft_engine::cmd::file::WEB_WRITE.set(write);
++    let c = ctx.clone();
++    services.save_as_async = Some(Box::new(move |name: &str, bytes: Vec<u8>| {
++        save_as(name, &["deckcraft", "pptx"], &bytes, control.clone(), c.clone(), "file.saveAs");
++    }));
++    on_open(ctx);
++}
++
++fn api() -> Option<JsValue> {
++    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("playgroundFiles")).ok().filter(JsValue::is_object)
++}
++
++/// `playgroundFiles[method](...args)`; None when the shell is missing or the call threw.
++fn call(method: &str, args: &[JsValue]) -> Option<JsValue> {
++    let api = api()?;
++    let f = js_sys::Reflect::get(&api, &JsValue::from_str(method)).ok()?.dyn_into::<js_sys::Function>().ok()?;
++    f.apply(&api, &args.iter().collect::<js_sys::Array>()).ok()
++}
++
++fn object(fields: &[(&str, JsValue)]) -> JsValue {
++    let o = js_sys::Object::new();
++    for (k, v) in fields {
++        let _ = js_sys::Reflect::set(&o, &JsValue::from_str(k), v);
++    }
++    o.into()
++}
++
++fn list(items: &[&str]) -> JsValue {
++    items.iter().map(|s| JsValue::from_str(s)).collect::<js_sys::Array>().into()
++}
++
++fn field(v: &JsValue, key: &str) -> JsValue {
++    js_sys::Reflect::get(v, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
++}
++
++/// Await a promise from `call`: None when missing, rejected, or answered null/undefined (cancelled).
++async fn settle(promise: Option<JsValue>) -> Option<JsValue> {
++    let promise = promise?.dyn_into::<js_sys::Promise>().ok()?;
++    match wasm_bindgen_futures::JsFuture::from(promise).await {
++        Ok(v) if !v.is_null() && !v.is_undefined() => Some(v),
++        Ok(_) => None,
++        Err(e) => {
++            log::error!("playground: {e:?}");
++            None
++        }
++    }
++}
++
++/// WEB_WRITE: hand a `browser:` path's bytes to the store, which saves them in the background.
++fn write(path: &str, bytes: &[u8]) -> Result<(), String> {
++    call("write", &[JsValue::from_str(path), js_sys::Uint8Array::from(bytes).into()])
++        .map(|_| ())
++        .ok_or_else(|| format!("{path}: browser storage isn't available"))
++}
++
++/// Preserve browser-storage paths so Save writes back to the same document.
++fn file_data(file: &JsValue) -> (String, Vec<u8>) {
++    let name = field(file, "path").as_string().or_else(|| field(file, "name").as_string()).unwrap_or_else(|| "Presentation".into());
++    (name, js_sys::Uint8Array::new(&field(file, "bytes")).to_vec())
++}
++
++pub fn file_types(purpose: &str) -> &'static [&'static str] {
++    match purpose {
++        "picture" => super::PICTURE_EXTS,
++        "audio" => super::AUDIO_EXTS,
++        "video" => super::VIDEO_EXTS,
++        _ => super::PRESENTATION_EXTS,
++    }
++}
++
++/// Leave delivery and cancellation to upstream, which owns the request's target slide.
++pub async fn pick_file(dialog: rfd::AsyncFileDialog, types: &[&str]) -> Option<(String, Vec<u8>)> {
++    if api().is_none() {
++        let file = dialog.pick_file().await?;
++        return Some((file.file_name(), file.read().await));
++    }
++    let files = settle(call("open", &[object(&[("types", list(types))])])).await?;
++    let file = js_sys::Array::from(&files).get(0);
++    (!file.is_undefined()).then(|| file_data(&file))
++}
++
++thread_local! { static OPEN: std::cell::RefCell<Vec<(String, Vec<u8>)>> = const { std::cell::RefCell::new(Vec::new()) }; }
++
++/// Files supplied by the shell already have their bytes; apply them on the app's next frame.
++pub fn receive(app: &mut SlideApp) {
++    for (name, bytes) in OPEN.with(|queue| queue.take()) {
++        app.open_or_insert_bytes(&name, &bytes);
++    }
++}
++
++/// Ask Keep / Download. Keep → the app saves to the chosen `browser:` path itself (`command {path}` on
++/// the control channel); Download → the shell has already downloaded `bytes`.
++fn save_as(name: &str, types: &[&str], bytes: &[u8], control: Sender<ControlRequest>, ctx: egui::Context, command: &'static str) {
++    let options = object(&[("name", JsValue::from_str(name)), ("types", list(types)), ("bytes", js_sys::Uint8Array::from(bytes).into())]);
++    let promise = call("saveAs", &[options]);
++    wasm_bindgen_futures::spawn_local(async move {
++        let Some(answer) = settle(promise).await else { return };
++        let Some(path) = field(&answer, "path").as_string() else { return };
++        let (request, _reply) = ControlRequest::new("engine.execute", serde_json::json!({"command": command, "params": {"path": path}}));
++        let _ = control.send(request);
++        ctx.request_repaint();
++    });
++}
++
++/// Files the shell hands this app: ?open=browser:/… at startup, and "Open in PowerPoint" from Files.
++fn on_open(ctx: egui::Context) {
++    let callback = Closure::<dyn FnMut(JsValue)>::new(move |file: JsValue| {
++        OPEN.with(|queue| queue.borrow_mut().push(file_data(&file)));
++        ctx.request_repaint();
++    });
++    call("onOpen", &[callback.as_ref().clone()]);
++    callback.forget();
++}
++
++/// The app's unsaved state, for the page's leave warning; only sent when it changes.
++pub fn report_unsaved(unsaved: bool) {
++    thread_local! { static LAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
++    if LAST.with(|last| last.replace(Some(unsaved))) != Some(unsaved) {
++        call("setUnsaved", &[JsValue::from_bool(unsaved)]);
++    }
++}

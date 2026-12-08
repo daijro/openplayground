@@ -24,43 +24,17 @@
 # If DeckCraft gains its own browser-storage saving, compare it with this list and delete the rules whose
 # job it now does (rule 6's bridge last, once nothing calls it) rather than forcing them to match.
 
-# Rule 1/6: the Save As hook the bridge (rule 6) fills in, on the host Services struct.
-# What it's for: Save As in the browser has to ask asynchronously (the dialog is a web page); Services only
-#   had a synchronous pick_save (None on the web).
-# How: save_as_async(suggested name, deck bytes) shows the dialog; a "Keep" answer comes back as
-#   `file.saveAs {path}` on the control channel (rule 5).
-# Verify: rule 2 compiles and uses it.
-# If upstream changes: put it on whatever struct carries the web services (open_async, download, inbox).
-- file: crates/ui-egui/src/**/*.rs
-  find: 'pub inbox: Option<Inbox>,'
-  replace: |-
-    $&
-        /// playground (patches/powerpoint.yaml): ask where to save: the suggested name and the deck's bytes
-        /// (for a download). A "Keep" answer comes back as `file.saveAs {path: "browser:/…"}` on the control channel.
-        pub save_as_async: Option<Box<dyn FnMut(&str, Vec<u8>)>>,
-
-# Rule 2/6: Save As in the browser build.
-# What it's for: Save on a deck without a path and Save As call save_as_dialog, which on the web downloaded
-#   the deck straight away. Now it asks Keep / Download.
-# How: a new arm in save_as_dialog, between the desktop picker and the download branch, hands the bytes the
-#   download branch would have to save_as_async (rule 1). Keep → `file.saveAs {path}` runs the engine's
-#   save, which writes through write_file → WEB_WRITE (rule 4) and marks the deck saved at that path. Save on
-#   a deck that has a path never comes here: SlideApp::save writes it directly.
+# Rules 1, 2 and 5 (the Save As hook, Save As itself, the picker) depend on how a channel's app reaches the
+# browser's files, and that changed upstream: older code has a Services struct with open/download hooks, newer
+# code a craft `Files` service on its Host. So they are the diff for each channel,
+# patches/powerpoint/playground.<channel>.diff, which adds apps/deckcraft-web/src/web/playground.rs (the bridge,
+# rule 6) and the lines of the web crate that use it. The rules here are the same on every channel.
+#
+# Rule 1/6 and 2/6 (diff): Save As in the browser build asks Keep in browser storage / Download, then where.
+#   A "Keep" answer saves the deck at its `browser:` path (WEB_WRITE, rule 4); Save on a deck that has one
+#   writes it silently.
 # Verify: Ctrl+S on the sample deck → the Keep/Download dialog; Keep → name → Save; Ctrl+S again → no dialog,
 #   and the file's time in Files changes.
-# If upstream changes: anchor on the web branch of the Save As flow.
-- file: crates/ui-egui/src/**/*.rs
-  find: '\} else if let Some\(dl\) = self\.services\.download\.as_mut\(\)'
-  replace: |-
-    } else if let Some(ask) = self.services.save_as_async.as_mut()
-                && let Some(d) = self.session.active()
-            {
-                // playground (patches/powerpoint.yaml): Keep in browser storage, or download.
-                match deckcraft_engine::cmd::file::save_bytes(&d.doc, ext) {
-                    Ok(bytes) => ask(&suggested, bytes),
-                    Err(e) => self.set_status(e.to_string()),
-                }
-            $&
 
 # Rule 3/6: an opened browser-storage deck keeps its path, and is never opened twice.
 # What it's for: so Save writes back to the file it was opened from, and so two documents never share one
@@ -107,187 +81,29 @@
         }
 
 # Rule 5/6: switch it on at startup.
-# What it's for: the control channel Save As answers come back on, and the bridge (rule 6) installed.
-# How: just before the app is handed to eframe (the theme rule above inserts its block at the same anchor);
-#   with_control wires the app's existing, otherwise desktop-only, control receiver.
-# Verify: rules 2–4 work; without the shell (playgroundFiles missing) install() returns early and the app
-#   behaves as upstream.
+# What it's for: the bridge (rule 6) installed on the app, and whatever else a channel needs from the page.
+# How: just before the app is handed to eframe (the theme rule above inserts its block at the same anchor),
+#   playground::attach takes the app and returns it. Without the shell (playgroundFiles missing) it returns
+#   the app as it is, which behaves as upstream.
+# Verify: rules 2–4 work.
 # If upstream changes: anchor on where web.rs hands the app to eframe.
 - file: apps/*-web/src/**/*.rs
   find: 'Ok\(Box::new\(\w*Shell\b'
   before: |
     // playground (patches/powerpoint.yaml): browser storage.
-                        let mut app = app;
-                        let (playground_tx, playground_rx) = std::sync::mpsc::channel();
-                        let mut app = app.with_control(playground_rx);
-                        playground::install(&mut app.services, playground_tx, cc.egui_ctx.clone());
-                        
+                        let mut app = playground::attach(app, &cc.egui_ctx);
 
-# Keep upstream's open callback and inbox delivery, including request IDs and cancellation on newer builds.
-# Only the picker changes; both channels keep their own target-slide and pending-request handling.
-- file: apps/*-web/src/web.rs
-  find: 'let dialog = match purpose \{'
-  before: "let types = playground::file_types(purpose);\n            "
-- file: apps/*-web/src/web.rs
-  find: 'dialog\.pick_file\(\)\.await'
-  replace: 'playground::pick_file(dialog, types).await'
-- file: apps/*-web/src/web.rs
-  find: 'let bytes = file\.read\(\)\.await;'
-  replace: 'let (name, bytes) = file;'
-- file: apps/*-web/src/web.rs
-  find: 'file\.file_name\(\)'
-  replace: 'name'
 
 # Rule 6/6: the bridge between the app's web services and `playgroundFiles`.
 # What it's for: everything above; this is the only code that talks to the page.
-# How: pick_file() uses the explorer for every purpose (open, picture, audio, video); install()
-#   fills save_as_async (rule 1) and WEB_WRITE (rule 4), and registers onOpen (?open= and Files' "Open in
-#   PowerPoint"). Save As answers go out as `file.saveAs {path}` through the control channel (rule 5).
+# How: the channel's playground.<channel>.diff adds web/playground.rs; this declares it, at the end of the web
+#   crate's main file. It offers attach(app, ctx) -> app (rule 5), receive(app) and report_unsaved(bool) (rule A).
 #   Without playgroundFiles it changes nothing.
 # Verify: the browser-storage flows above.
-# If upstream changes: this is self-contained; keep it at the end of the web crate's main file and adjust
-#   the names it uses (Services fields, ControlRequest, the *_EXTS lists).
+# If upstream changes: keep the three functions; adjust the diff to how the app reaches its files.
 - file: apps/*-web/src/web.rs
   find: '$(?![\s\S])'
-  before: |
-
-    /// playground (patches/powerpoint.yaml): the bridge between DeckCraft's web services and openplayground's
-    /// browser file storage, `globalThis.playgroundFiles` (shell/files.js in github.com/daijro/openplayground).
-    mod playground {
-        use std::sync::mpsc::Sender;
-
-        use deckcraft_ui_egui::{ControlRequest, Services, SlideApp};
-        use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
-
-        /// Route the app's file services through browser storage. Without the shell (a page not served by
-        /// openplayground) nothing changes: the rfd picker and downloads stay.
-        pub fn install(services: &mut Services, control: Sender<ControlRequest>, ctx: egui::Context) {
-            if api().is_none() {
-                log::warn!("playground: no playgroundFiles on this page; keeping downloads");
-                return;
-            }
-            let _ = deckcraft_engine::cmd::file::WEB_WRITE.set(write);
-            let c = ctx.clone();
-            services.save_as_async = Some(Box::new(move |name: &str, bytes: Vec<u8>| {
-                save_as(name, &["deckcraft", "pptx"], &bytes, control.clone(), c.clone(), "file.saveAs");
-            }));
-            on_open(ctx);
-        }
-
-        fn api() -> Option<JsValue> {
-            js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("playgroundFiles")).ok().filter(JsValue::is_object)
-        }
-
-        /// `playgroundFiles[method](...args)`; None when the shell is missing or the call threw.
-        fn call(method: &str, args: &[JsValue]) -> Option<JsValue> {
-            let api = api()?;
-            let f = js_sys::Reflect::get(&api, &JsValue::from_str(method)).ok()?.dyn_into::<js_sys::Function>().ok()?;
-            f.apply(&api, &args.iter().collect::<js_sys::Array>()).ok()
-        }
-
-        fn object(fields: &[(&str, JsValue)]) -> JsValue {
-            let o = js_sys::Object::new();
-            for (k, v) in fields {
-                let _ = js_sys::Reflect::set(&o, &JsValue::from_str(k), v);
-            }
-            o.into()
-        }
-
-        fn list(items: &[&str]) -> JsValue {
-            items.iter().map(|s| JsValue::from_str(s)).collect::<js_sys::Array>().into()
-        }
-
-        fn field(v: &JsValue, key: &str) -> JsValue {
-            js_sys::Reflect::get(v, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
-        }
-
-        /// Await a promise from `call`: None when missing, rejected, or answered null/undefined (cancelled).
-        async fn settle(promise: Option<JsValue>) -> Option<JsValue> {
-            let promise = promise?.dyn_into::<js_sys::Promise>().ok()?;
-            match wasm_bindgen_futures::JsFuture::from(promise).await {
-                Ok(v) if !v.is_null() && !v.is_undefined() => Some(v),
-                Ok(_) => None,
-                Err(e) => {
-                    log::error!("playground: {e:?}");
-                    None
-                }
-            }
-        }
-
-        /// WEB_WRITE: hand a `browser:` path's bytes to the store, which saves them in the background.
-        fn write(path: &str, bytes: &[u8]) -> Result<(), String> {
-            call("write", &[JsValue::from_str(path), js_sys::Uint8Array::from(bytes).into()])
-                .map(|_| ())
-                .ok_or_else(|| format!("{path}: browser storage isn't available"))
-        }
-
-        /// Preserve browser-storage paths so Save writes back to the same document.
-        fn file_data(file: &JsValue) -> (String, Vec<u8>) {
-            let name = field(file, "path").as_string().or_else(|| field(file, "name").as_string()).unwrap_or_else(|| "Presentation".into());
-            (name, js_sys::Uint8Array::new(&field(file, "bytes")).to_vec())
-        }
-
-        pub fn file_types(purpose: &str) -> &'static [&'static str] {
-            match purpose {
-                "picture" => super::PICTURE_EXTS,
-                "audio" => super::AUDIO_EXTS,
-                "video" => super::VIDEO_EXTS,
-                _ => super::PRESENTATION_EXTS,
-            }
-        }
-
-        /// Leave delivery and cancellation to upstream, which owns the request's target slide.
-        pub async fn pick_file(dialog: rfd::AsyncFileDialog, types: &[&str]) -> Option<(String, Vec<u8>)> {
-            if api().is_none() {
-                let file = dialog.pick_file().await?;
-                return Some((file.file_name(), file.read().await));
-            }
-            let files = settle(call("open", &[object(&[("types", list(types))])])).await?;
-            let file = js_sys::Array::from(&files).get(0);
-            (!file.is_undefined()).then(|| file_data(&file))
-        }
-
-        thread_local! { static OPEN: std::cell::RefCell<Vec<(String, Vec<u8>)>> = const { std::cell::RefCell::new(Vec::new()) }; }
-
-        /// Files supplied by the shell already have their bytes; apply them on the app's next frame.
-        pub fn receive(app: &mut SlideApp) {
-            for (name, bytes) in OPEN.with(|queue| queue.take()) {
-                app.open_or_insert_bytes(&name, &bytes);
-            }
-        }
-
-        /// Ask Keep / Download. Keep → the app saves to the chosen `browser:` path itself (`command {path}` on
-        /// the control channel); Download → the shell has already downloaded `bytes`.
-        fn save_as(name: &str, types: &[&str], bytes: &[u8], control: Sender<ControlRequest>, ctx: egui::Context, command: &'static str) {
-            let options = object(&[("name", JsValue::from_str(name)), ("types", list(types)), ("bytes", js_sys::Uint8Array::from(bytes).into())]);
-            let promise = call("saveAs", &[options]);
-            wasm_bindgen_futures::spawn_local(async move {
-                let Some(answer) = settle(promise).await else { return };
-                let Some(path) = field(&answer, "path").as_string() else { return };
-                let (request, _reply) = ControlRequest::new("engine.execute", serde_json::json!({"command": command, "params": {"path": path}}));
-                let _ = control.send(request);
-                ctx.request_repaint();
-            });
-        }
-
-        /// Files the shell hands this app: ?open=browser:/… at startup, and "Open in PowerPoint" from Files.
-        fn on_open(ctx: egui::Context) {
-            let callback = Closure::<dyn FnMut(JsValue)>::new(move |file: JsValue| {
-                OPEN.with(|queue| queue.borrow_mut().push(file_data(&file)));
-                ctx.request_repaint();
-            });
-            call("onOpen", &[callback.as_ref().clone()]);
-            callback.forget();
-        }
-
-        /// Rule A: the app's unsaved state, for the page's leave warning; only sent when it changes.
-        pub fn report_unsaved(unsaved: bool) {
-            thread_local! { static LAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
-            if LAST.with(|last| last.replace(Some(unsaved))) != Some(unsaved) {
-                call("setUnsaved", &[JsValue::from_bool(unsaved)]);
-            }
-        }
-    }
+  before: "\n// playground (patches/powerpoint.yaml): the bridge to openplayground's browser file storage.\nmod playground;\n"
 
 # Rule A: tell the page whether there are unsaved changes, for the "Leave site?" warning.
 # What it's for: closing the tab or leaving the app warns exactly when there's something unsaved (instead of
@@ -374,27 +190,10 @@
 # below menus and dialogs), and Home lists the session's presentations ("In this session", with dots for who is on each),
 # the way to one the others opened (DeckCraft shows one presentation at a time and lists no windows). The parameter
 # names are in the anchors so a rename fails here, not in the compiler.
-- live: true
-  file: crates/ui-egui/src/lib.rs
-  find: '(?![\s\S])'
-  after: "\n/// Live editing in a Playground session: draws the others' marks on the canvas, under this person's own overlays.\npub static LIVE_PAINT: std::sync::OnceLock<fn(&SlideApp, &egui::Painter, canvas::Xf)> = std::sync::OnceLock::new();\n/// Live editing in a Playground session: lists the session's presentations on File › Home; true when one was chosen.\npub static LIVE_HOME: std::sync::OnceLock<fn(&mut SlideApp, &mut egui::Ui) -> bool> = std::sync::OnceLock::new();\n/// Live editing in a Playground session: marks a slide thumbnail (its image, its slide's index) with the others on it.\npub static LIVE_THUMB: std::sync::OnceLock<fn(&SlideApp, &egui::Ui, egui::Rect, usize)> = std::sync::OnceLock::new();\n"
-- live: true
-  file: crates/ui-egui/src/**/*.rs
-  find: '\bfn\s+overlays\s*\(\s*app\b[^{]*\bpainter\b[^{]*\bxf\b[^{]*\{'
-  after: "\n    if let Some(paint) = crate::LIVE_PAINT.get() { paint(app, painter, xf); }"
-- live: true
-  file: crates/ui-egui/src/**/*.rs
-  find: '\bfn\s+home\s*\(\s*app\b[^{]*\bui\b[^{]*\bout\b[^{]*\{'
-  after: "\n    if crate::LIVE_HOME.get().is_some_and(|list| list(app, ui)) { out.close = true; }"
-# Each slide thumbnail, in the Slides pane and in the Slide Sorter, gets the others' badges (one per person on that
-# slide, at the image's top right) after its image and this person's selection frame are drawn and before its context
-# menu: anchored on that menu's call of `slide_menu(app, ui, <index>)` (a pub fn both share), the index named as there.
-# It also uses the thumbnail image's rect, `img` in both; if upstream renames it, follow it here.
-- live: true
-  file: crates/ui-egui/src/**/thumbs.rs
-  find: '\bresp\.context_menu\(\s*\|\s*ui\s*\|\s*(?:crate::thumbs::)?slide_menu\(\s*app\s*,\s*ui\s*,\s*(\w+)'
-  replace: "if let Some(badges) = crate::LIVE_THUMB.get() { badges(app, ui, img, $1); }\n        $&"
-- live: true
-  file: crates/ui-egui/src/sorter.rs
-  find: '\bresp\.context_menu\(\s*\|\s*ui\s*\|\s*(?:crate::thumbs::)?slide_menu\(\s*app\s*,\s*ui\s*,\s*(\w+)'
-  replace: "if let Some(badges) = crate::LIVE_THUMB.get() { badges(app, ui, img, $1); }\n                $&"
+
+# Those hooks and their call sites are not rules but patches/powerpoint/live-ui.<channel>.diff: the UI crate's canvas,
+# slide thumbnails and File view are built differently on each channel. Each defines the three statics at the end of
+# the UI crate's lib.rs (LIVE_PAINT(app, painter, slide origin on screen, scale), LIVE_HOME(app, ui) -> chosen,
+# LIVE_THUMB(app, ui, thumbnail rect, slide index)) and calls them: the paint hook first in the canvas's overlays,
+# Home's at its top, the thumbnails' badges in the Slides pane and the Slide Sorter after the image and selection frame
+# are drawn. They do nothing until the adapter sets them, so they stay in a build without live editing.

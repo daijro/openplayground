@@ -1,0 +1,348 @@
+diff --git a/apps/deckcraft-web/src/web.rs b/apps/deckcraft-web/src/web.rs
+--- a/apps/deckcraft-web/src/web.rs
++++ b/apps/deckcraft-web/src/web.rs
+@@ -71,7 +71,7 @@
+                     let files = BrowserFiles::new(move || wake.request_repaint());
+                     let files = if app_bridge.is_some() { files.page_saves(craft::web_host::files::page_save) } else { files };
+                     let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
+-                        .files(Arc::new(files))
++                        .files(playground::files(files, &cc.egui_ctx, app_bridge.is_some()))
+                         .i18n(deckcraft_ui_egui::i18n::host_i18n())
+                         .build();
+                     let wake = cc.egui_ctx.clone();
+diff --git a/apps/deckcraft-web/src/web/playground.rs b/apps/deckcraft-web/src/web/playground.rs
+new file mode 100644
+--- /dev/null
++++ b/apps/deckcraft-web/src/web/playground.rs
+@@ -0,0 +1,330 @@
++//! playground (patches/powerpoint.yaml): the bridge between DeckCraft's web build and openplayground's browser file
++//! storage, `globalThis.playgroundFiles` (shell/files.js in github.com/daijro/openplayground).
++//!
++//! The app reaches files through the craft `Files` service of its Host. [`files`] wraps the browser's service in one
++//! that, when the page has playgroundFiles, answers Open and Save As through the site's explorer (Keep in browser
++//! storage / Download to device) and writes `browser:/…` paths to the store. It says it does not hand saves to the
++//! browser (`browser_saves`), so the app saves a deck that has a path straight to it, with `write`, and asks for a new
++//! one with a Save pick; a download answers with a `download:/<name>` path that `write` downloads. Without
++//! playgroundFiles, or when a page that embeds the app keeps its files (`?host=parent`), it changes nothing.
++
++use std::path::Path;
++use std::sync::{Arc, Mutex, MutexGuard};
++
++use craft::host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked, Wake, WriteIntent};
++use craft::platform::browser_files::BrowserFiles;
++use deckcraft_ui_egui::SlideApp;
++use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
++
++/// Paths of a Save As that went to the device's downloads.
++const DOWNLOAD: &str = "download:/";
++/// Tickets of this service start here, above the wrapped service's own.
++const FIRST: u64 = 1 << 48;
++
++/// The service for the app's Host (see the module's description).
++pub fn files(inner: BrowserFiles, ctx: &egui::Context, hosted: bool) -> Arc<dyn Files> {
++    let shell = !hosted && api().is_some();
++    if !hosted && !shell {
++        log::warn!("playground: no playgroundFiles on this page; keeping downloads");
++    }
++    let ctx = ctx.clone();
++    Arc::new(Storage { inner, shell, state: Arc::default(), wake: Wake::new(move || ctx.request_repaint()) })
++}
++
++/// Switch the page's files on for the app: the engine's own writes of `browser:` paths and the files the shell hands
++/// over (`?open=browser:/…`, "Open in PowerPoint" from Files). Without the shell the app is as upstream.
++pub fn attach(app: SlideApp, ctx: &egui::Context) -> SlideApp {
++    if api().is_some() {
++        let _ = deckcraft_engine::cmd::file::WEB_WRITE.set(store_write);
++        on_open(ctx.clone());
++    }
++    app
++}
++
++struct Storage {
++    inner: BrowserFiles,
++    /// playgroundFiles is there and no embedding page keeps the files.
++    shell: bool,
++    state: Arc<Mutex<State>>,
++    wake: Wake,
++}
++
++/// Tickets of the picks this service answers.
++#[derive(Default)]
++struct State {
++    next: u64,
++    running: Vec<(PickId, PickRequest)>,
++    forgotten: Vec<PickId>,
++    answered: Vec<(PickId, Picked)>,
++}
++
++impl State {
++    fn issue(&mut self) -> PickId {
++        self.next += 1;
++        PickId(FIRST + self.next)
++    }
++
++    fn finish(&mut self, id: PickId, picked: Picked) {
++        self.running.retain(|(r, _)| *r != id);
++        if let Some(at) = self.forgotten.iter().position(|f| *f == id) {
++            self.forgotten.swap_remove(at);
++            return;
++        }
++        self.answered.push((id, picked));
++    }
++}
++
++fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
++    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
++}
++
++impl Storage {
++    fn answer_now(&self, picked: Picked) -> PickId {
++        let id = {
++            let mut state = lock(&self.state);
++            let id = state.issue();
++            state.finish(id, picked);
++            id
++        };
++        self.wake.wake();
++        id
++    }
++
++    /// A ticket for `request`, answered with what `task` finishes with.
++    fn spawn(&self, request: PickRequest, task: impl std::future::Future<Output = Picked> + 'static) -> PickId {
++        let id = {
++            let mut state = lock(&self.state);
++            let id = state.issue();
++            state.running.push((id, request));
++            id
++        };
++        let (state, wake) = (Arc::clone(&self.state), self.wake.clone());
++        wasm_bindgen_futures::spawn_local(async move {
++            let picked = task.await;
++            lock(&state).finish(id, picked);
++            wake.wake();
++        });
++        id
++    }
++}
++
++impl Files for Storage {
++    fn pick(&self, request: PickRequest) -> PickId {
++        if !self.shell {
++            return self.inner.pick(request);
++        }
++        match request.kind {
++            PickKind::Folder => self.answer_now(Picked::Unavailable("the browser picks no folders".into())),
++            PickKind::Save => {
++                let (name, promise) = save_dialog(&request, None);
++                self.spawn(request, save_task(promise, name, None))
++            }
++            kind => {
++                let types: Vec<&str> = request.filters.iter().flat_map(|f| f.extensions.iter().map(String::as_str)).collect();
++                let promise = call("open", &[object(&[("types", list(&types))])]);
++                self.spawn(request.clone(), open_task(promise, kind == PickKind::OpenMany))
++            }
++        }
++    }
++
++    fn take_answer(&self, id: PickId) -> Option<Picked> {
++        if id.0 <= FIRST {
++            return self.inner.take_answer(id);
++        }
++        let mut state = lock(&self.state);
++        let at = state.answered.iter().position(|(a, _)| *a == id)?;
++        Some(state.answered.remove(at).1)
++    }
++
++    fn forget(&self, id: PickId) {
++        if id.0 <= FIRST {
++            return self.inner.forget(id);
++        }
++        let mut state = lock(&self.state);
++        state.answered.retain(|(a, _)| *a != id);
++        if state.running.iter().any(|(r, _)| *r == id) && !state.forgotten.contains(&id) {
++            state.forgotten.push(id);
++        }
++    }
++
++    fn pending_pick(&self) -> Option<PendingPick> {
++        let mine = lock(&self.state).running.first().map(|(_, request)| PendingPick { request: request.clone(), sheet: false });
++        mine.or_else(|| self.inner.pending_pick())
++    }
++
++    /// The store answers asynchronously, so a stored file can only be read by picking it.
++    fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
++        self.inner.read(path)
++    }
++
++    /// `browser:` paths go to the store, `download:` paths to the device's downloads; others as the browser does.
++    fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
++        let text = path.to_string_lossy();
++        if self.shell && text.starts_with("browser:") {
++            return store_write(&text, bytes).map(|()| true).map_err(FileError::Other);
++        }
++        if self.shell && text.starts_with(DOWNLOAD) {
++            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
++            return call("download", &[JsValue::from_str(&name), js_sys::Uint8Array::from(bytes).into()])
++                .map(|_| false)
++                .ok_or_else(|| FileError::Other("downloads aren't available".into()));
++        }
++        self.inner.write(path, bytes, intent)
++    }
++
++    fn last_folder(&self, purpose: &str) -> Option<std::path::PathBuf> {
++        self.inner.last_folder(purpose)
++    }
++
++    fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
++        if !self.shell {
++            return self.inner.save(request, bytes);
++        }
++        let (name, promise) = save_dialog(&request, Some(&bytes));
++        self.spawn(request, save_task(promise, name, Some(bytes)))
++    }
++
++    fn can_pick(&self) -> bool {
++        self.inner.can_pick()
++    }
++
++    /// With the shell the app writes paths itself; the browser's downloads are the shell's Download answer.
++    fn browser_saves(&self) -> bool {
++        !self.shell && self.inner.browser_saves()
++    }
++
++    fn saves_to_page(&self) -> bool {
++        self.inner.saves_to_page()
++    }
++}
++
++fn api() -> Option<JsValue> {
++    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("playgroundFiles")).ok().filter(JsValue::is_object)
++}
++
++/// `playgroundFiles[method](...args)`; None when the shell is missing or the call threw.
++fn call(method: &str, args: &[JsValue]) -> Option<JsValue> {
++    let api = api()?;
++    let f = js_sys::Reflect::get(&api, &JsValue::from_str(method)).ok()?.dyn_into::<js_sys::Function>().ok()?;
++    f.apply(&api, &args.iter().collect::<js_sys::Array>()).ok()
++}
++
++fn object(fields: &[(&str, JsValue)]) -> JsValue {
++    let o = js_sys::Object::new();
++    for (k, v) in fields {
++        let _ = js_sys::Reflect::set(&o, &JsValue::from_str(k), v);
++    }
++    o.into()
++}
++
++fn list(items: &[&str]) -> JsValue {
++    items.iter().map(|s| JsValue::from_str(s)).collect::<js_sys::Array>().into()
++}
++
++fn field(v: &JsValue, key: &str) -> JsValue {
++    js_sys::Reflect::get(v, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
++}
++
++/// Await a promise from `call`: None when missing, rejected, or answered null/undefined (cancelled).
++async fn settle(promise: Option<JsValue>) -> Option<JsValue> {
++    let promise = promise?.dyn_into::<js_sys::Promise>().ok()?;
++    match wasm_bindgen_futures::JsFuture::from(promise).await {
++        Ok(v) if !v.is_null() && !v.is_undefined() => Some(v),
++        Ok(_) => None,
++        Err(e) => {
++            log::error!("playground: {e:?}");
++            None
++        }
++    }
++}
++
++/// WEB_WRITE, and the writes of `browser:` paths: hand the bytes to the store, which saves them in the background.
++fn store_write(path: &str, bytes: &[u8]) -> Result<(), String> {
++    call("write", &[JsValue::from_str(path), js_sys::Uint8Array::from(bytes).into()])
++        .map(|_| ())
++        .ok_or_else(|| format!("{path}: browser storage isn't available"))
++}
++
++/// A file from the shell: the `browser:` path it is stored at (so Save writes back to it), else its name (a file from
++/// the computer), and its bytes.
++fn file_data(file: &JsValue) -> (String, Vec<u8>) {
++    let name = field(file, "path").as_string().or_else(|| field(file, "name").as_string()).unwrap_or_else(|| "Presentation".into());
++    (name, js_sys::Uint8Array::new(&field(file, "bytes")).to_vec())
++}
++
++/// What the explorer's Open answered: the files with their bytes.
++async fn open_task(promise: Option<JsValue>, many: bool) -> Picked {
++    let Some(files) = settle(promise).await else { return Picked::Cancelled };
++    let files: Vec<(String, Vec<u8>)> = js_sys::Array::from(&files).iter().take(if many { usize::MAX } else { 1 }).map(|f| file_data(&f)).collect();
++    if files.is_empty() { Picked::Cancelled } else { Picked::Contents(files) }
++}
++
++/// Asks Keep in browser storage / Download to device. `bytes` are the file when the service is asked to save one
++/// (the shell downloads them itself); a Save pick has none.
++fn save_dialog(request: &PickRequest, bytes: Option<&[u8]>) -> (String, Option<JsValue>) {
++    let name = request.file_name.clone().unwrap_or_else(|| "Untitled".into());
++    let ext = Path::new(&name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).or_else(|| request.suggested_extension.clone());
++    let ext = ext.unwrap_or_default();
++    let one = [ext.as_str()];
++    let types: &[&str] = if matches!(ext.as_str(), "deckcraft" | "pptx") {
++        &["deckcraft", "pptx"]
++    } else if ext.is_empty() {
++        &[]
++    } else {
++        &one
++    };
++    let mut fields = vec![("name", JsValue::from_str(&name)), ("types", list(types))];
++    if let Some(bytes) = bytes {
++        fields.push(("bytes", js_sys::Uint8Array::from(bytes).into()));
++    }
++    let promise = call("saveAs", &[object(&fields)]);
++    (name, promise)
++}
++
++/// What the Keep / Download dialog answered. Keep is the `browser:` path chosen (written here when the bytes are
++/// known, else by the app); Download is the shell's download of the bytes, or, without them, a `download:` path the
++/// app writes to.
++async fn save_task(promise: Option<JsValue>, name: String, bytes: Option<Vec<u8>>) -> Picked {
++    let Some(answer) = settle(promise).await else { return Picked::Cancelled };
++    match field(&answer, "path").as_string() {
++        Some(path) => match bytes {
++            Some(bytes) => match store_write(&path, &bytes) {
++                Ok(()) => Picked::Saved { path: path.into(), file_type: None },
++                Err(e) => Picked::Failed(e),
++            },
++            None => Picked::Saved { path: path.into(), file_type: None },
++        },
++        None if bytes.is_some() => Picked::Downloaded(name),
++        None => Picked::Saved { path: format!("{DOWNLOAD}{name}").into(), file_type: None },
++    }
++}
++
++thread_local! { static OPEN: std::cell::RefCell<Vec<(String, Vec<u8>)>> = const { std::cell::RefCell::new(Vec::new()) }; }
++
++/// Files supplied by the shell already have their bytes; open them on the app's next frame, or show the one already
++/// open at that path (it may hold unsaved edits the stored copy lacks).
++pub fn receive(app: &mut SlideApp) {
++    for (name, bytes) in OPEN.with(|queue| queue.take()) {
++        match app.session.documents().iter().position(|d| d.path.as_deref() == Some(name.as_str())) {
++            Some(i) => app.session.set_active(i),
++            None => app.open_from_host(Some(&name), &bytes),
++        }
++    }
++}
++
++/// Files the shell hands this app: ?open=browser:/… at startup, and "Open in PowerPoint" from Files.
++fn on_open(ctx: egui::Context) {
++    let callback = Closure::<dyn FnMut(JsValue)>::new(move |file: JsValue| {
++        OPEN.with(|queue| queue.borrow_mut().push(file_data(&file)));
++        ctx.request_repaint();
++    });
++    call("onOpen", &[callback.as_ref().clone()]);
++    callback.forget();
++}
++
++/// The app's unsaved state, for the page's leave warning; only sent when it changes.
++pub fn report_unsaved(unsaved: bool) {
++    thread_local! { static LAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
++    if LAST.with(|last| last.replace(Some(unsaved))) != Some(unsaved) {
++        call("setUnsaved", &[JsValue::from_bool(unsaved)]);
++    }
++}

@@ -36,8 +36,6 @@ index 0000000..4254b6a
 +use deckcraft_engine::model::{Presentation, ShapeId, Slide, find_shape, find_shape_mut, walk};
 +use deckcraft_engine::{DocState, Session, Target, ToolKind};
 +use deckcraft_ui_egui::SlideApp;
-+use deckcraft_ui_egui::canvas::Xf;
-+use deckcraft_ui_egui::icons::{self, Icon};
 +use deckcraft_ui_egui::theme::{self, Tokens};
 +use egui::epaint::PathShape;
 +use egui::{Align2, Color32, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
@@ -51,6 +49,19 @@ index 0000000..4254b6a
 +use std::sync::Arc;
 +
 +pub const FORMAT: &str = concat!("powerpoint:2:", env!("CARGO_PKG_VERSION"));
++
++/// The slide's mapping to the screen, from what the canvas's hook gives: where its origin is, and screen points per slide point.
++#[derive(Clone, Copy)]
++struct Xf {
++    origin: Pos2,
++    scale: f32,
++}
++
++impl Xf {
++    fn to_screen(&self, p: Point) -> Pos2 {
++        pos2(self.origin.x + p.x as f32 * self.scale, self.origin.y + p.y as f32 * self.scale)
++    }
++}
 +
 +/// The most selected ids, moved shapes and stroke points a presence carries.
 +const MAX_SHOWN: usize = 50;
@@ -72,6 +83,11 @@ index 0000000..4254b6a
 +    static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
 +    /// This person's pointer over the canvas, in slide points, as of the last frame.
 +    static POINTER: Cell<Option<[f64; 2]>> = const { Cell::new(None) };
++    /// The canvas as drawn this frame (the canvas's hook gives it): the rect it shows in, the slide's origin on screen and
++    /// its scale; none when the canvas was not drawn.
++    static CANVAS: Cell<Option<(Rect, Pos2, f32)>> = const { Cell::new(None) };
++    /// The slide's scale on screen as of the last time the canvas was drawn.
++    static SCALE: Cell<f32> = const { Cell::new(1.0) };
 +    /// When each other person's badge first showed on the slide they are on (egui's clock), by person: (doc, slide, time).
 +    static ARRIVED: RefCell<HashMap<String, (u64, u64, f64)>> = RefCell::default();
 +}
@@ -126,17 +142,14 @@ index 0000000..4254b6a
 +}
 +
 +/// The end of a frame, after the canvas drew the others (name tags in DeckCraft's bold): the presence look's frame
-+/// ended (so moving marks keep easing), then the session's frame hook. `kept`: the slide rect from before the frame, put
-+/// back when the canvas was not drawn (the caller cleared it so a drawn canvas shows).
-+pub fn frame<T: BorrowMut<SlideApp>>(peer: &mut Peer<T>, ui: &egui::Ui, kept: Option<Rect>) {
-+    let (ctx, app) = (ui.ctx(), &mut **peer);
++/// ended (so moving marks keep easing), then the session's frame hook. The pointer is where it is over the canvas, if the
++/// canvas was drawn this frame (its hook, [`paint`], says so).
++pub fn frame<T: BorrowMut<SlideApp>>(peer: &mut Peer<T>, ui: &egui::Ui) {
++    let ctx = ui.ctx();
 +    CTX.with_borrow_mut(|c| _ = c.get_or_insert_with(|| ctx.clone()));
 +    kit::set_font(theme::bold(12.0));
 +    kit::end_frame(ctx);
-+    let canvas = app.canvas_rect.zip(app.slide_rect).map(|(canvas, slide)| (canvas, slide.min, app.canvas_scale));
-+    if app.slide_rect.is_none() {
-+        app.slide_rect = kept;
-+    }
++    let canvas = CANVAS.take();
 +    let hover = ctx.input(|i| i.pointer.hover_pos());
 +    POINTER.set(canvas.and_then(|(rect, origin, scale)| {
 +        let p = hover.filter(|p| rect.contains(*p))?;
@@ -565,7 +578,10 @@ index 0000000..4254b6a
 +/// The canvas's overlays call it first: the others on this person's presentation and slide, in their colors, under this
 +/// person's own overlays: what they are moving or drawing, then their selections, then their pointers with their names.
 +/// Marks ease toward where they were last shown ([`kit::end_frame`], after the frame, repaints until they get there).
-+fn paint(app: &SlideApp, p: &Painter, xf: Xf) {
++fn paint(app: &SlideApp, p: &Painter, origin: Pos2, scale: f32) {
++    CANVAS.set(Some((p.clip_rect(), origin, scale)));
++    SCALE.set(scale);
++    let xf = Xf { origin, scale };
 +    let others = kit::others();
 +    let (Some(doc), Some(st)) = (active_id(&app.session).filter(|_| !others.is_empty()), app.session.active()) else { return };
 +    let Some(slide) = st.doc.slides.get(st.selection.slide).filter(|_| st.selection.target == Target::Slides) else { return };
@@ -681,7 +697,7 @@ index 0000000..4254b6a
 +            (false, Some(_)) => "Open",
 +            (false, None) => "Closed here: click to open it again",
 +        };
-+        icons::paint(p, Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(22.0, 22.0)), Icon::Slide, t.text, false);
++        p.rect_stroke(Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(18.0, 13.0)), 2.0, Stroke::new(1.5, t.text), egui::StrokeKind::Middle);
 +        p.text(pos2(rect.left() + 44.0, rect.center().y - 8.0), Align2::LEFT_CENTER, &title, theme::font(13.0), t.text);
 +        p.text(pos2(rect.left() + 44.0, rect.center().y + 9.0), Align2::LEFT_CENTER, note, theme::font(11.0), t.text_dim);
 +        let on = others.iter().filter(|o| o.state["doc"].as_u64() == Some(id));
@@ -767,7 +783,7 @@ index 0000000..4254b6a
 +        });
 +        if let Some(title) = opened {
 +            let text = format!("“{title}” was opened in this session. File › Home lists the session's presentations.");
-+            self.toast = Some(deckcraft_ui_egui::toast::Toast { text, at: deckcraft_ui_egui::now_ms() });
++            self.notify(text);
 +        }
 +        Ok(())
 +    }
@@ -835,7 +851,7 @@ index 0000000..4254b6a
 +                v[key] = mark;
 +            }
 +        }
-+        if let Some((points, width)) = stroke(&self.session, self.canvas_scale) {
++        if let Some((points, width)) = stroke(&self.session, SCALE.get()) {
 +            (v["stroke"], v["width"]) = (points, width.into());
 +        }
 +        // The shell sends nothing bigger: the stroke's oldest points go first.
@@ -1267,10 +1283,8 @@ index 0000000..da982d0
 +    }
 +
 +    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-+        // Cleared so the slide rect shows whether the canvas was drawn this frame (put back otherwise).
-+        let kept = self.0.app.slide_rect.take();
 +        self.0.ui(ui, frame);
-+        adapter::frame(self, ui, kept);
++        adapter::frame(self, ui);
 +    }
 +
 +    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {

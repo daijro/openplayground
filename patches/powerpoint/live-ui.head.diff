@@ -1,0 +1,67 @@
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -316,3 +316,10 @@
+ mod ui_soak_tests;
+ #[cfg(test)]
+ mod units_tests;
++
++/// Live editing in a Playground session: draws the others' marks on the canvas (the slide's origin on screen and its scale), under this person's own overlays.
++pub static LIVE_PAINT: std::sync::OnceLock<fn(&SlideApp, &egui::Painter, egui::Pos2, f32)> = std::sync::OnceLock::new();
++/// Live editing in a Playground session: lists the session's presentations on File › Home; true when one was chosen.
++pub static LIVE_HOME: std::sync::OnceLock<fn(&mut SlideApp, &mut egui::Ui) -> bool> = std::sync::OnceLock::new();
++/// Live editing in a Playground session: marks a slide thumbnail (its image, its slide's index) with the others on it.
++pub static LIVE_THUMB: std::sync::OnceLock<fn(&SlideApp, &egui::Ui, egui::Rect, usize)> = std::sync::OnceLock::new();
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -95,6 +95,7 @@
+             guides::show_grid(app, ui, &space);
+             app.session.tool.guides_visible = app.ui.guides;
+             guides::show_guides(app, ui, &space, canvas_id);
++            if let Some(paint) = crate::LIVE_PAINT.get() { paint(app, ui.painter(), space.view.to_screen(deckcraft_engine::geom::Point::ZERO), space.view.zoom as f32); }
+             handles::show(app, ui, &space);
+             ask = text_host::show_editor(app, ui, &space).and_then(|output| output.context);
+             text_host::show_selection_ime(app, ui, &space);
+diff --git a/crates/ui-egui/src/backstage/files.rs b/crates/ui-egui/src/backstage/files.rs
+--- a/crates/ui-egui/src/backstage/files.rs
++++ b/crates/ui-egui/src/backstage/files.rs
+@@ -187,3 +187,4 @@
+ /// Home is also the start screen when no presentation is open.
+ pub(super) fn home(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage, out: &mut Outcome) {
++    if crate::LIVE_HOME.get().is_some_and(|list| list(app, ui)) { out.close = true; }
+     Row::new().show(ui, |ui, _| {
+         // PLAN: assumed assets/app-icon/deckcraft-mark.svg (dialogs-w18)
+diff --git a/crates/ui-egui/src/panels/thumbs.rs b/crates/ui-egui/src/panels/thumbs.rs
+--- a/crates/ui-egui/src/panels/thumbs.rs
++++ b/crates/ui-egui/src/panels/thumbs.rs
+@@ -189,4 +189,10 @@
+             _ => {}
+         }
+     }
++    if let Some(badges) = crate::LIVE_THUMB.get() {
++        for (at, slide) in doc.slides.iter().enumerate() {
++            if let Some(row) = out.response.shown.iter().find(|row| row.key == u64::from(slide.id.0)) {
++                badges(app, ui, row.rect, at);
++            }
++        }
++    }
+     // Requests use the control protocol's parts (`ui.contextMenu`): a slide by its index, a section by its index. A
+     // requested menu hangs from its row, as the context-menu key's does; a right click's hangs at the pointer.
+diff --git a/crates/ui-egui/src/sorter.rs b/crates/ui-egui/src/sorter.rs
+--- a/crates/ui-egui/src/sorter.rs
++++ b/crates/ui-egui/src/sorter.rs
+@@ -179,4 +179,10 @@
+             tile
+         });
+         app.ui.sorter_zoom = zoom as f32;
++        if let Some(badges) = crate::LIVE_THUMB.get() {
++            for row in &out.response.shown {
++                if let Key::Slide(id) = row.key
++                    && let Some(at) = doc.slide_index(id)
++                {
++                    badges(app, ui, row.rect, at);
++                }
++            }
++        }
+         let opener = &out.response.response;
