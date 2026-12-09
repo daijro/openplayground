@@ -98,11 +98,12 @@
 #   The regex captures that optional parameter's name, so the call passes it (as a local `false`) only if present.
 # Verify: both channels compile. If upstream changes: anchor on `fn after_command` and adapt the call.
 - file: crates/ui-egui/src/**/*.rs
-  find: 'fn after_command\(&mut self, id: &str(, undo_keeps_view)?(?:: bool)?\) \{'
+  find: 'fn after_command\(&mut self, id: &str((?:, (?:undo_keeps_view|history_keeps_view))?)(?:: bool)?\) \{'
   replace: |
     #[allow(unused_variables)]
         fn after_save_playground(&mut self) {
             let undo_keeps_view = false;
+            let history_keeps_view = false;
             self.after_command("file.save"$1);
         }
 
