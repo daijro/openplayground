@@ -77,7 +77,7 @@
                 });
                 if let Some(path) = path.filter(|p| p.starts_with("browser:")) {
                     let r = self.session.run("file.save", &json!({"path": path})).map_err(|e| e.to_string());
-                    self.after_command("file.save");
+                    self.after_save_playground();
                     if let Err(e) = &r {
                         self.status(e.clone());
                     } else {
@@ -92,6 +92,21 @@
                 return Ok(json!({"asked": true}));
             }
 
+
+# Rule 2b: helper for rule 2 that runs after_command("file.save") whatever its signature.
+# What it's for: older releases have `after_command(&mut self, id)`, newer commits add `undo_keeps_view: bool`.
+#   The regex captures that optional parameter's name, so the call passes it (as a local `false`) only if present.
+# Verify: both channels compile. If upstream changes: anchor on `fn after_command` and adapt the call.
+- file: crates/ui-egui/src/**/*.rs
+  find: 'fn after_command\(&mut self, id: &str(, undo_keeps_view)?(?:: bool)?\) \{'
+  replace: |
+    #[allow(unused_variables)]
+        fn after_save_playground(&mut self) {
+            let undo_keeps_view = false;
+            self.after_command("file.save"$1);
+        }
+
+        $&
 
 # Rule 3/9: where the engine writes `browser:` paths in the browser build.
 # What it's for: the engine's save (Save, AutoSave) ends in io::save_path, which in the browser build was an
