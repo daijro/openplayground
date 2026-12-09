@@ -54,7 +54,7 @@
   before: "    #[cfg(any(target_arch = \"wasm32\", test))] crate::edit_window::live::midi(ui, cid, roll, px_per_tick, app.midi.scroll, ROW_H);\n"
 - live: true
   file: crates/ui-egui/src/mix_window.rs
-  find: 'let\s+\(r,\s*_\)\s*=\s*ui\.allocate_exact_size\(vec2\(w,\s*h\)[^;\n]*;'
+  find: 'let\s+\(r,\s*_\)\s*=\s*ui\.allocate_exact_size\(vec2\(w,\s*h\)[^;\n]*;|let\s+r\s*=\s*Rect::from_min_max\(pos2\(column\.min\.x,\s*column\.min\.y\s*\+\s*band_h\),\s*column\.max\);'
   after: "\n    #[cfg(any(target_arch = \"wasm32\", test))] crate::edit_window::live::strip(ui, id, r);"
 # The web entry keeps its runner for the adapter and wraps its app (web/live.rs, a child module so it reaches
 # WebShell's fields). If upstream renames WebShell or its `app` field, follow it in web/live.rs.
