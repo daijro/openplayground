@@ -5,11 +5,11 @@ new file mode 100644
 @@ -0,0 +1,32 @@
 +//! The Edit window's helpers [`super`] uses, where this version of SoundCraft has them (in its submodules).
 +use crate::Gesture;
-+use soundcraft_model::{Clip, Fade};
++use soundcraft_model::{Clip, Fade, TrackId};
 +
 +pub(super) use crate::edit_window::automation::plugin_range;
 +pub(super) use crate::edit_window::clips::{clip_name_shown, fade_curve_points};
-+pub(super) use crate::edit_window::drag::drag_plan;
++use crate::edit_window::drag::drag_plan;
 +pub(super) use crate::edit_window::input::midi_clip_span;
 +pub(super) use crate::edit_window::layout::{rect, sample_at, x_of};
 +pub(super) use crate::edit_window::ops;
@@ -17,6 +17,14 @@ new file mode 100644
 +/// Whether a MIDI note drag resizes the note (rather than moving the selection).
 +pub(super) fn resizing(d: &crate::panels::midi_editor::NoteDrag) -> bool {
 +    d.resize
++}
++
++/// A clip move under way as the Edit window previews it: (destinations, moving [track, start, length], groups, delta).
++pub(super) type MovePreview = (Option<Vec<(TrackId, TrackId)>>, Vec<(TrackId, i64, i64)>, Vec<(TrackId, i64, Vec<i64>)>, i64);
++pub(super) fn move_preview(ctx: &egui::Context, s: &soundcraft_model::Session, revision: u64, g: &Gesture) -> MovePreview {
++    let Gesture::MoveClips { clips, delta, from_track, to_track, grab_at } = g else { return Default::default() };
++    let plan = drag_plan(ctx, s, revision, clips, (*from_track, *to_track), *grab_at);
++    (plan.dest.clone(), plan.moving.clone(), plan.groups.clone(), *delta)
 +}
 +
 +/// The height the clip name takes at the top of a clip (0 where names are hidden).

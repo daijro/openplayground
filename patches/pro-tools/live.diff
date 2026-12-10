@@ -109,7 +109,7 @@ index 0000000..3ef6251
 +
 +// Where the Edit window's helpers live differs between versions: patches/pro-tools/live-compat*.diff.
 +mod compat;
-+use compat::{clip_name_height, clip_preview_fades, drag_plan, fade_curve_points, midi_clip_span, ops, plugin_range, rect, sample_at, x_of};
++use compat::{clip_name_height, clip_preview_fades, fade_curve_points, midi_clip_span, move_preview, ops, plugin_range, rect, sample_at, x_of};
 +use crate::widgets::{db_text, fader_slot, pan_text};
 +use crate::{Gesture, MainWindow, SoundApp};
 +use egui::{Color32, Context, Id, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2};
@@ -731,15 +731,15 @@ index 0000000..3ef6251
 +    let span = |track: TrackId, a: i64, b: i64| json!([track.0, a, b]);
 +    match &app.gesture {
 +        Some(Gesture::Select { .. }) => state["selecting"] = true.into(),
-+        Some(Gesture::MoveClips { clips, delta, from_track, to_track, grab_at }) => {
++        Some(g @ Gesture::MoveClips { .. }) => {
 +            let Some(ctx) = ctx else { return };
 +            // As the Edit window's overlay draws the move.
-+            let plan = drag_plan(ctx, s, app.engine.revision, clips, (*from_track, *to_track), *grab_at);
-+            let Some(dest) = &plan.dest else { return };
-+            let ghosts: Vec<_> = (plan.moving.iter().take(MAX_ITEMS))
++            let (dest, moving, groups, delta) = move_preview(ctx, s, app.engine.revision, g);
++            let Some(dest) = &dest else { return };
++            let ghosts: Vec<_> = (moving.iter().take(MAX_ITEMS))
 +                .map(|&(t, start, len)| {
 +                    let d = ops::lands(dest, t);
-+                    let start = (plan.groups.iter().find(|g| g.0 == d))
++                    let start = (groups.iter().find(|g| g.0 == d))
 +                        .map_or(start + delta, |(_, first, slots)| ops::nearest_slot(slots, first + delta) + (start - first));
 +                    span(d, start, start + len)
 +                })
