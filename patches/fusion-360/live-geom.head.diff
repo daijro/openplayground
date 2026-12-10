@@ -9,7 +9,7 @@ index 00000000..6e3a2539
 +++ b/crates/ui-egui/src/documents_geom.rs
 @@ -0,0 +1,10 @@
 +//! The geometry types of the live-editing adapter, as this checkout spells them.
-+pub use solidcore_record::{Plane, Vec2, Vec3};
++pub use cad_values::{Plane, Vec2, Vec3};
 +
 +/// The session's model with its placed bodies in world space (empty if they can't be placed).
 +pub fn world_state(s: &solidcraft_engine::Session) -> std::sync::Arc<solidcraft_engine::doc::ModelState> {
