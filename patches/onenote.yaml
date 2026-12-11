@@ -167,7 +167,7 @@
 # Verify: build.mjs check. If upstream drops zip or trims its features itself, delete this rule.
 - file: crates/ui-egui/Cargo.toml
   find: '^(zip\s*=[^\n]*\n)([\s\S]*)'
-  replace: "$2\n# Playground's web build (patches/onenote.yaml): zip with deflate only.\n[target.'cfg(not(any(target_arch = \"wasm32\")))'.dependencies]\n$1\n[target.'cfg(any(target_arch = \"wasm32\"))'.dependencies]\nzip = { version = \"4\", default-features = false, features = [\"deflate\"] }\n"
+  replace: "$2\n# Playground's web build (patches/onenote.yaml): zip with deflate only.\n[target.'cfg(not(any(target_arch = \"wasm32\")))'.dependencies]\n$1\n[target.'cfg(any(target_arch = \"wasm32\"))'.dependencies]\nzip = { version = \">=4\", default-features = false, features = [\"deflate\"] }\n"
 
 # Live editing in Playground sessions (patches/onenote/live.diff + the playground-live crate, tools.yaml `live_kit`)
 # What it's for: people in a Playground session write and draw in the same notebooks at once: every keystroke reaches
