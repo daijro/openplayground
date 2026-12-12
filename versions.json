@@ -1,9 +1,9 @@
 {
   "photoshop": "v0.24.6+d4242fae",
-  "photoshop@head": "head-1a187e1+d4242fae",
+  "photoshop@head": "head-5ff182d+d4242fae",
   "illustrator": "v0.25.3+8139bb36",
-  "illustrator@head": "head-7cce8d9+8139bb36",
-  "coreldraw@head": "head-b297467+96a65fa3",
+  "illustrator@head": "head-e0becb6+8139bb36",
+  "coreldraw@head": "head-32c0681+96a65fa3",
   "indesign": "v0.22.0+3399d9cb",
   "indesign@head": "head-b2aef01+3399d9cb",
   "lightroom": "v0.22.0+776656ec",
