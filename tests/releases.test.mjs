@@ -32,3 +32,15 @@ test('upstream-built apps have no separate head build', async () => {
   globalThis.fetch = async () => { throw new Error('head must not query GitHub') }
   assert.equal(await resolveVersion({ ...tool, build: false }, 'head'), null)
 })
+
+test('PixelCraft head follows changes in its Rust workspace crates', async () => {
+  const { tools } = await import('../scripts/releases.mjs')
+  const pixelcraft = tools.find((t) => t.repo === 'asad-albadi/PixelCraft')
+  const old = { sha: '1111111111111111111111111111111111111111', commit: { committer: { date: '2026-12-01T00:00:00Z' } } }
+  const changed = { sha: '2222222222222222222222222222222222222222', commit: { committer: { date: '2026-12-02T00:00:00Z' } } }
+  globalThis.fetch = async (url) => ({
+    ok: true,
+    json: async () => [new URL(url).searchParams.get('path') === 'crates' ? changed : old],
+  })
+  assert.equal((await resolveVersion(pixelcraft, 'head')).release.ref, changed.sha)
+})

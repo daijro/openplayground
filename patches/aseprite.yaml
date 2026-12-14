@@ -1,5 +1,5 @@
 # PixelCraft in the browser. Upstream (github.com/asad-albadi/PixelCraft) has no browser build (no wasm32 code at all) and
-# no releases; these patches add the web build Playground serves, from its head commit. Upstream is a Cargo workspace: the
+# no upstream web releases; these patches add the web build Playground serves, from its head commit. Upstream is a Cargo workspace: the
 # `pixelcraft` binary at its root only calls `pixelcraft_desktop::run()` (crates/pixelcraft-desktop, the editor), which sits on
 # pixelcraft-core (documents, codecs, files) and pixelcraft-automation.
 #
@@ -42,7 +42,7 @@
   replace: ""
 - file: crates/pixelcraft-core/Cargo.toml
   find: '(?![\s\S])'
-  after: "\n# Playground's browser build (patches/aseprite.yaml): libloading (WebP import) native only; std's clock, wasm only.\n[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\nlibloading = \"0.8.8\"\n\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nweb-time = \"1\"\n"
+  after: "\n# Playground's browser build (patches/aseprite.yaml): libloading (WebP import) native only; std's clock, wasm only.\n[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\nlibloading = \"0.8.8\"\n\n[target.'cfg(target_arch = \"wasm32\")'.dependencies]\nweb-time = \"1\"\nwasm-bindgen-futures = \"0.4\"\n"
 
 # The C interface (pixelcraft-ffi, a native library) has no place in the page: a plain `cargo check` skips it.
 - file: Cargo.toml
@@ -99,6 +99,13 @@
   find: '^    fn action\(&mut self, s: &str\) \{'
   after: "\n        // Playground's browser build: the page asks its dialogs after the frame (patches/aseprite.yaml).\n        #[cfg(target_arch = \"wasm32\")]\n        crate::web::action(s);"
 
+# Recent-file workers use persistent blocking receives. The page instead checks
+# its in-memory files directly; never schedule those native worker loops.
+- file: crates/pixelcraft-desktop/src/lib.rs
+  find: '^mod recent_files;'
+  before: "#[cfg(not(target_arch = \"wasm32\"))]\n"
+  after: "\n#[cfg(target_arch = \"wasm32\")] #[path = \"web_recent_files.rs\"] mod recent_files;"
+
 # The modules that use the clock or the files take `std` (and `image`, which reads files) from the playground module on wasm.
 # Found with: every non-test module that names fs::, Instant, SystemTime, env:: or process:: and runs on the page, and every
 # `image::open`. If upstream starts using these in another module, give it the same line; a missing one panics at the first
@@ -132,6 +139,10 @@
 - file: crates/pixelcraft-core/src/storage/mcp_files.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: the files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
+# Staging filenames use process::id; that must use the browser's process shim.
+- file: crates/pixelcraft-core/src/storage.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: staging uses the virtual process (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
 - file: crates/pixelcraft-core/src/storage/editor_output.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: the files (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::playground::std;\n"
@@ -167,6 +178,11 @@
 - file: crates/pixelcraft-desktop/src/editor_filters.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
+# palette_editor also imports std::sync after use super::*; explicitly choose the
+# shared browser std just like the other editor modules, including deferred browser tasks.
+- file: crates/pixelcraft-desktop/src/palette_editor.rs
+  find: '(?![\s\S])'
+  after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
 - file: crates/pixelcraft-desktop/src/palette_conversion.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: names the shared `std` (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use pixelcraft_core::playground::std;\n"
@@ -182,6 +198,15 @@
 - file: crates/pixelcraft-desktop/src/selection_tools.rs
   find: '(?![\s\S])'
   after: "\n// Playground's browser build: the dialogs (patches/aseprite.yaml).\n#[cfg(target_arch = \"wasm32\")] use crate::web::rfd;\n"
+
+# Native Path::canonicalize has no browser backend. The wasm alternative only
+# resolves paths in the existing in-memory tree, never an OS directory.
+- file: crates/pixelcraft-core/src/storage/editor_output.rs
+  find: '^fn output_access\('
+  before: "#[cfg(not(target_arch = \"wasm32\"))]\n"
+- file: crates/pixelcraft-core/src/storage/editor_output.rs
+  find: '(?![\s\S])'
+  after: "\n// The page owns a private, symlink-free virtual tree. Keep the native anchored\n// output authorization unchanged; only browser paths use its canonicalizer.\n#[cfg(target_arch = \"wasm32\")]\nfn output_access(path: &Path, directory: bool) -> Result<OutputAccess, String> {\n    let canonicalize = crate::playground::std::fs::canonicalize;\n    let output = if directory && path.file_name().is_none() {\n        canonicalize(path).map_err(|e| e.to_string())?\n    } else {\n        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(\"/\"));\n        let parent = canonicalize(parent).map_err(|e| e.to_string())?;\n        if !crate::playground::std::fs::metadata(&parent).map_err(|e| e.to_string())?.is_dir() {\n            return Err(\"Choose an output folder\".into());\n        }\n        parent.join(path.file_name().ok_or(\"Invalid output filename\")?)\n    };\n    Ok((output, None, None))\n}\n"
 
 # The recovery backup reader takes any reader, not a `std::fs::File`: on the page the file is the in-memory one.
 - file: crates/pixelcraft-desktop/src/studio/recovery_images.rs

@@ -236,7 +236,7 @@ groups:
         alternative: Aseprite
         blurb: Pixel art, sprites and animation, with frames, layers and tiles.
         # Its own projects (.pixel) and Aseprite's (.aseprite, .ase), and the images it opens; sprite sheets, Tiled maps and
-        # OpenRaster files import. Upstream has no releases, so like EarthCraft it has the head channel only; patches/aseprite.yaml
+        # OpenRaster files import. Upstream has no web releases, so like EarthCraft it has the head channel only; patches/aseprite.yaml
         # adds the web build, without Lua scripting and WebP import.
         opens: [pixel, aseprite, ase, png, apng, gif, bmp]
         imports: [ora, tmj, tsj, json]
@@ -244,7 +244,7 @@ groups:
         license: MIT
         copyright: "Copyright (c) 2026 Asàd Al-Badi"
         # What the web build compiles: docs, tests and packaging commits don't rebuild it.
-        paths: [src, assets, examples, Cargo.toml, Cargo.lock]
+        paths: [src, crates, assets, examples, Cargo.toml, Cargo.lock]
         patches: patches/aseprite.yaml
         icon: icons/pixelcraft.png
         accent: "#56C9B8"
