@@ -42,7 +42,7 @@ new file mode 100644
 index 0000000..adac51e
 --- /dev/null
 +++ b/crates/pixelcraft-core/src/playground.rs
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,414 @@
 +// SPDX-License-Identifier: MIT
 +//! PixelCraft in the browser, for Playground (patches/aseprite.yaml in github.com/daijro/openplayground).
 +//!
@@ -59,6 +59,43 @@ index 0000000..adac51e
 +
 +pub mod std {
 +    pub use ::std::*;
++
++    // Native one-shot jobs run on a later browser turn, not an OS thread.
++    // This preserves the virtual filesystem's thread-local state. Heavy jobs
++    // still occupy the UI thread; this is not a Web Worker implementation.
++    pub mod thread {
++        pub use ::std::thread::*;
++        use ::std::sync::{Arc, Mutex};
++
++        pub struct JoinHandle<T>(Arc<Mutex<Option<T>>>);
++
++        pub fn spawn<F, T>(work: F) -> JoinHandle<T>
++        where
++            F: FnOnce() -> T + Send + 'static,
++            T: Send + 'static,
++        {
++            let result = Arc::new(Mutex::new(None));
++            let completed = Arc::clone(&result);
++            wasm_bindgen_futures::spawn_local(async move {
++                let value = work();
++                *completed.lock().unwrap() = Some(value);
++            });
++            JoinHandle(result)
++        }
++
++        impl<T> JoinHandle<T> {
++            pub fn is_finished(&self) -> bool {
++                self.0.lock().unwrap().is_some()
++            }
++
++            pub fn join(self) -> ::std::thread::Result<T> {
++                self.0.lock().unwrap().take().ok_or_else(|| {
++                    Box::new("cannot block the browser waiting for a pending job")
++                        as Box<dyn ::std::any::Any + Send>
++                })
++            }
++        }
++    }
 +
 +    pub mod time {
 +        pub use web_time::*;
@@ -252,6 +289,13 @@ index 0000000..adac51e
 +            copy(from, to).map(|_| ())
 +        }
 +
++        /// Resolve an existing virtual path. No host filesystem or symlinks exist here.
++        pub fn canonicalize<P: AsRef<Path>>(p: P) -> io::Result<PathBuf> {
++            let path = key(p.as_ref());
++            metadata(&path)?;
++            Ok(path)
++        }
++
 +        pub fn metadata<P: AsRef<Path>>(p: P) -> io::Result<Metadata> {
 +            TREE.with(|t| match t.borrow().entries.get(&key(p.as_ref())) {
 +                Some(Entry::File(bytes)) => Ok(Metadata { len: bytes.len() as u64, dir: false }),
@@ -418,7 +462,7 @@ new file mode 100644
 index 0000000..b047ca5
 --- /dev/null
 +++ b/crates/pixelcraft-desktop/src/web.rs
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,317 @@
 +// SPDX-License-Identifier: MIT
 +//! PixelCraft in the browser, for Playground (patches/aseprite.yaml in github.com/daijro/openplayground): the desktop
 +//! window on the page's canvas, and its files in Playground's Files.
@@ -735,4 +779,36 @@ index 0000000..b047ca5
 +            }
 +        }
 +    });
++}
+diff --git a/crates/pixelcraft-desktop/src/web_recent_files.rs b/crates/pixelcraft-desktop/src/web_recent_files.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pixelcraft-desktop/src/web_recent_files.rs
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: MIT
++//! Browser recent files are in-memory lookups, not persistent native workers.
++use ::std::path::Path;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Availability {
++    Checking,
++    Available,
++    Missing,
++}
++
++#[derive(Default)]
++pub(super) struct RecentFiles;
++
++impl RecentFiles {
++    pub(super) fn availability(&self, path: &Path) -> Availability {
++        if pixelcraft_core::playground::std::fs::is_file(path) {
++            Availability::Available
++        } else {
++            Availability::Missing
++        }
++    }
++
++    pub(super) fn pending(&self) -> bool {
++        false
++    }
 +}
