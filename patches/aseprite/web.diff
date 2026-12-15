@@ -462,7 +462,7 @@ new file mode 100644
 index 0000000..b047ca5
 --- /dev/null
 +++ b/crates/pixelcraft-desktop/src/web.rs
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,329 @@
 +// SPDX-License-Identifier: MIT
 +//! PixelCraft in the browser, for Playground (patches/aseprite.yaml in github.com/daijro/openplayground): the desktop
 +//! window on the page's canvas, and its files in Playground's Files.
@@ -769,7 +769,19 @@ index 0000000..b047ca5
 +            Ok(Box::new(Web { app: PixelCraft::new(cc, None), unsaved: false }))
 +        };
 +        let runner = ::eframe::WebRunner::new();
-+        let started = runner.start(canvas, ::eframe::WebOptions::default(), Box::new(creator)).await;
++        let mut options = ::eframe::WebOptions::default();
++        if let ::eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
++            let default_descriptor = std::sync::Arc::clone(&setup.device_descriptor);
++            setup.device_descriptor = std::sync::Arc::new(move |adapter| {
++                let mut descriptor = default_descriptor(adapter);
++                // eframe requests 8192 for large displays. Android WebGL adapters
++                // can expose only 4096; preserve the defaults within that limit.
++                descriptor.required_limits.max_texture_dimension_2d = descriptor.required_limits.max_texture_dimension_2d
++                    .min(adapter.limits().max_texture_dimension_2d);
++                descriptor
++            });
++        }
++        let started = runner.start(canvas, options, Box::new(creator)).await;
 +        // The runner lives as long as the page.
 +        std::mem::forget(runner);
 +        if let Some(loading) = document.get_element_by_id("pixelcraft_loading") {

@@ -62,6 +62,29 @@ test('saveAs without bytes → Download answers { download: true } and leaves th
   assert.equal(downloaded, false)
 })
 
+test('native project bytes download as binary so Android Chrome keeps the .pixel extension', async () => {
+  const page = await shellPage()
+  // Observe the Blob handed to the real browser downloader; still create the
+  // real object URL and download it, checking the filename and bytes below.
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL)
+    URL.createObjectURL = (blob) => {
+      window.downloadedMime = blob.type
+      return create(blob)
+    }
+  })
+  const bytes = [80, 73, 88, 69, 76, 45, 87, 79, 82, 75, 83, 72, 79, 80, 0, 2, 120, 1, 237, 93]
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.evaluate((bytes) => playgroundFiles.download('native.pixel', new Uint8Array(bytes)), bytes),
+  ])
+  assert.equal(await page.evaluate(() => window.downloadedMime), 'application/octet-stream',
+    'untyped native project bytes get .txt appended on Android Chrome')
+  assert.equal(download.suggestedFilename(), 'native.pixel')
+  const { readFile } = await import('node:fs/promises')
+  assert.deepEqual([...await readFile(await download.path())], bytes)
+})
+
 test('saveAs and open answer null on Esc', async () => {
   const page = await shellPage()
   const saved = page.evaluate(() => playgroundFiles.saveAs({ name: 'x.docx', types: ['docx'], bytes: new Uint8Array() }))

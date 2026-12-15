@@ -130,7 +130,8 @@ export const confirmIn = (container, message, confirmLabel, { danger = false } =
 
 /** Hand bytes to the browser as a download named `name`. */
 export const download = (name, data) => {
-  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data]))
+  // Without a type, Android Chrome can append .txt to native project downloads.
+  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type: 'application/octet-stream' }))
   const a = h('a', { href: url, download: name, hidden: true })
   document.body.append(a)
   a.click()
