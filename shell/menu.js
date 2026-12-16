@@ -3,12 +3,14 @@
 import { appsFor } from './paths.js'
 import { h } from './ui.js'
 
+const openMenus = new WeakMap()
+
 /**
  * fileMenu({ host, x, y, entry, apps, onOpenInApp, onDownload, onRename, onDelete, onClose }) → close()
  * Shown inside `host` (a positioned element) at viewport point (x, y), kept within the host's box.
  */
 export function fileMenu({ host, x, y, entry, apps, onOpenInApp, onDownload, onRename, onDelete, onClose = () => {} }) {
-  host.querySelector(':scope > .pg-menu')?.remove()
+  openMenus.get(host)?.()
   const item = (label, run, iconSrc) =>
     h('button', { class: 'pg-menu-item', role: 'menuitem', type: 'button', onclick: () => (close(), run()) }, iconSrc ? h('img', { src: iconSrc, alt: '' }) : null, label)
   const openers = appsFor(apps, entry.name).map((app) => item(`Open in ${app.name}`, () => onOpenInApp(entry.path, app), app.icon))
@@ -36,17 +38,28 @@ export function fileMenu({ host, x, y, entry, apps, onOpenInApp, onDownload, onR
   )
   const outside = (e) => !el.contains(e.target) && close()
   let closed = false
+  const position = () => {
+    if (closed) return
+    if (!host.isConnected || !el.isConnected) return close()
+    const box = host.getBoundingClientRect()
+    el.style.left = `${Math.max(8, Math.min(x - box.left, box.width - el.offsetWidth - 8))}px`
+    el.style.top = `${Math.max(8, Math.min(y - box.top, box.height - el.offsetHeight - 8))}px`
+  }
+  const resize = new ResizeObserver(position)
   const close = () => {
     if (closed) return
     closed = true
+    resize.disconnect()
     el.remove()
+    openMenus.delete(host)
     removeEventListener('pointerdown', outside, true)
     onClose()
   }
+  openMenus.set(host, close)
   host.append(el)
-  const box = host.getBoundingClientRect()
-  el.style.left = `${Math.max(8, Math.min(x - box.left, box.width - el.offsetWidth - 8))}px`
-  el.style.top = `${Math.max(8, Math.min(y - box.top, box.height - el.offsetHeight - 8))}px`
+  position()
+  if (closed) return close
+  resize.observe(host)
   addEventListener('pointerdown', outside, true)
   el.querySelector('.pg-menu-item')?.focus()
   return close
