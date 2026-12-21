@@ -1,6 +1,6 @@
 {
   "photoshop": "v0.24.6+d4242fae",
-  "photoshop@head": "head-de3ef4c+d4242fae",
+  "photoshop@head": "head-0c925a8+d4242fae",
   "illustrator": "v0.25.3+8139bb36",
   "illustrator@head": "head-1c97893+8139bb36",
   "coreldraw@head": "head-b9ed245+96a65fa3",
@@ -36,7 +36,7 @@
   "premiere@head": "head-01528aa+c659458e",
   "after-effects": "v0.27.0+1dedd54f",
   "after-effects@head": "head-fac86c5+1dedd54f",
-  "animate@head": "head-d641f77+c143cb0e",
+  "animate@head": "head-4d2aff6+c143cb0e",
   "davinci-resolve@head": "head-d021e3f+9866ba60",
   "pluraleyes@head": "head-ef28d8a+76724431",
   "autocad": "v0.22.1+88d9b13a",
