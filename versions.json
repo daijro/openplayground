@@ -1,6 +1,6 @@
 {
   "photoshop": "v0.24.6+d4242fae",
-  "photoshop@head": "head-2865355+d4242fae",
+  "photoshop@head": "head-79f531a+d4242fae",
   "illustrator": "v0.25.3+8139bb36",
   "illustrator@head": "head-1c97893+8139bb36",
   "coreldraw@head": "head-fa17e29+96a65fa3",
@@ -53,7 +53,7 @@
   "zbrush": "v5.6.0+65fc7991",
   "zbrush@head": "head-a45d15f+65fc7991",
   "pro-tools": "v0.21.0+9855b745",
-  "pro-tools@head": "head-a4d1fa9+9855b745",
+  "pro-tools@head": "head-8dfa803+9855b745",
   "audition@head": "head-b486f32+c15c3839",
   "fl-studio": "v0.0.1-web.26",
   "fl-studio-mobile": "v0.5.6+a07627a0",
