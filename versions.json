@@ -1,6 +1,6 @@
 {
   "photoshop": "v0.24.6+d4242fae",
-  "photoshop@head": "head-670555d+d4242fae",
+  "photoshop@head": "head-c6455e4+d4242fae",
   "illustrator": "v0.25.3+8139bb36",
   "illustrator@head": "head-1c97893+8139bb36",
   "coreldraw@head": "head-2f626f6+96a65fa3",
@@ -19,7 +19,7 @@
   "procreate@head": "head-131e04d+d8f9c5e8",
   "aseprite@head": "head-34acc8b+7f072fe7",
   "word": "v0.22.0+df05bc2b",
-  "word@head": "head-30781f9+df05bc2b",
+  "word@head": "head-e9eecb1+df05bc2b",
   "excel": "v0.20.0+461ea8dc",
   "excel@head": "head-d9eafe1+461ea8dc",
   "powerpoint": "v0.20.0+d4cd9eab",
